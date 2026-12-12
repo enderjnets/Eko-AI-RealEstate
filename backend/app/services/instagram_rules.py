@@ -16,9 +16,10 @@ def _normalize_spaces(text: str) -> str:
 
 
 def caption_has_cta(caption: str | None, phrase: str) -> bool:
-    if caption is None:
+    needle = _normalize_spaces(phrase)
+    if caption is None or not needle:
         return False
-    return _normalize_spaces(phrase) in _normalize_spaces(caption)
+    return needle in _normalize_spaces(caption)
 
 
 def build_link(base_url: str, utm_content: str) -> str:

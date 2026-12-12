@@ -703,11 +703,12 @@ class Settings(BaseSettings):
     # ─── CORS ───────────────────────────────────────────────────────────
     CORS_ORIGINS: str = "http://localhost:3000,http://localhost:3004"
 
-    @field_validator("IG_COMMENT_DM_URL", "IG_COMMENT_DM_TEXT")
+    @field_validator("IG_COMMENT_DM_URL", "IG_COMMENT_DM_TEXT", "IG_CTA_PHRASE")
     @classmethod
     def _blank_means_default(cls, v: str, info) -> str:
         # An empty variable in `.env` / compose would otherwise replace the
-        # default with "" and send blank DMs or a link-less message.
+        # default with "" and send blank DMs, a link-less message, or a CTA
+        # phrase that every caption contains.
         if v.strip():
             return v
         return cls.model_fields[info.field_name].default

@@ -118,3 +118,10 @@ def test_blank_dm_text_and_url_fall_back_to_the_defaults() -> None:
     s = Settings(IG_COMMENT_DM_TEXT="", IG_COMMENT_DM_URL="  ")
     assert "{link}" in s.IG_COMMENT_DM_TEXT
     assert s.IG_COMMENT_DM_URL.startswith("https://www.denverhomestory.com/")
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_blank_cta_phrase_falls_back_to_the_default(blank: str) -> None:
+    from app.config import Settings
+
+    assert Settings(IG_CTA_PHRASE=blank).IG_CTA_PHRASE == "comment home"

@@ -26,6 +26,11 @@ def test_cta_phrase_case_and_spacing():
     assert not caption_has_cta(None, "comment home")
 
 
+@pytest.mark.parametrize("phrase", ["", "   ", "\n\t"])
+def test_blank_cta_phrase_matches_no_caption(phrase):
+    assert not caption_has_cta("Comment HOME and we'll DM you", phrase)
+    assert not caption_has_cta("", phrase)
+
 def test_link_keeps_query_and_puts_utm_before_fragment():
     assert build_link("https://www.denverhomestory.com/?intent=value#consult", "piece-212") == (
         "https://www.denverhomestory.com/?intent=value&utm_source=instagram&utm_medium=dm"
