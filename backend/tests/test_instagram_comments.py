@@ -916,6 +916,62 @@ async def test_fair_housing_violation_blocks_sending(
 
 
 @pytest.mark.asyncio
+async def test_template_without_the_brokerage_line_sends_nothing(
+    limpio: None, avisos: _Avisos, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Colorado 6.10: an override of the DM text must still identify the brokerage."""
+    monkeypatch.setattr(
+        get_settings(), "IG_COMMENT_DM_TEXT", "Thanks! Start here: {link}", raising=False
+    )
+    await _estado()
+    await _fila("pend", status=ReplyStatus.PENDING)
+    api = _FakeApi([_media()], {"m1": [_comment("c1", user="u2")]})
+
+    first = await _tic(api)
+    second = await _tic(api, NOW + timedelta(minutes=1))
+
+    assert first.stopped == second.stopped == "no_brokerage"
+    assert api.calls == 0
+    assert (await _filas())["pend"].status is ReplyStatus.PENDING
+    alertas = avisos.con("correduría")
+    assert len(alertas) == 1
+    assert BROKERAGE_SETTING in alertas[0][1]
+    estado = await _leer_estado()
+    assert estado is not None and (estado.config_alert_key or "").startswith("no_brokerage:")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("line", [None, "", "   "])
+async def test_empty_brokerage_line_sends_nothing(
+    limpio: None, avisos: _Avisos, line: str | None
+) -> None:
+    await _correduria(line)
+    await _estado()
+    api = _FakeApi([_media()], {"m1": [_comment("c1")]})
+
+    result = await _tic(api)
+
+    assert result.stopped == "no_brokerage"
+    assert api.calls == 0
+    assert len(avisos.con("correduría")) == 1
+
+
+@pytest.mark.asyncio
+async def test_default_template_carries_the_brokerage_setting(
+    limpio: None, avisos: _Avisos
+) -> None:
+    """The DM says "Voelkers", the setting says "Völkers": the same firm."""
+    await _estado()
+    api = _FakeApi([_media()], {"m1": [_comment("c1")]})
+
+    result = await _tic(api)
+
+    assert result.stopped is None
+    assert [c for c, _ in api.sent] == ["c1"]
+    assert avisos.con("correduría") == []
+
+
+@pytest.mark.asyncio
 async def test_messaging_disabled_alerts_once(limpio: None, avisos: _Avisos) -> None:
     await _estado()
     api = _FakeApi([_media()], {"m1": [_comment("c1")]})

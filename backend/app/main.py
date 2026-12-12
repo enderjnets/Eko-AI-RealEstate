@@ -673,8 +673,8 @@ async def _content_publish_loop() -> None:
 
 #: Normal outcomes of a tick that deserve a WARNING, once per change of value.
 _IG_WARN_STOPS = frozenset(
-    {"token_dead", "fair_housing", "bad_template", "messaging_disabled",
-     "failure_streak", "network"}
+    {"token_dead", "fair_housing", "bad_template", "no_brokerage", "messaging_disabled",
+     "failure_streak", "network", "read_failed", "rate_limited"}
 )
 _ig_last_stopped: dict[int, str | None] = {}
 #: Base of the per-org advisory lock key: first 8 bytes of sha256 of this name.

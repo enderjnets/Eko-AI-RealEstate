@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 
 import pytest
@@ -171,3 +172,39 @@ async def test_failed_unlock_invalidates_connection(
     assert state["invalidated"] == 1
     await _tick()
     assert len(calls) == 2
+
+
+def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.WARNING and "Instagram comment DM worker stopped" in r.getMessage()
+    ]
+
+
+@pytest.mark.parametrize("stop", ["read_failed", "rate_limited", "no_brokerage"])
+def test_stop_warns_once_per_change_per_org(
+    stop: str, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(main, "_ig_last_stopped", {})
+    caplog.set_level(logging.WARNING, logger=main.logger.name)
+
+    for _ in range(3):
+        main._log_instagram_tick(1, TickResult(stopped=stop))
+    main._log_instagram_tick(2, TickResult(stopped=stop))
+    assert len(_warnings(caplog)) == 2, "one per org, not one per tick"
+
+    main._log_instagram_tick(1, TickResult())
+    main._log_instagram_tick(1, TickResult(stopped=stop))
+    assert len(_warnings(caplog)) == 3, "a stop that comes back warns again"
+
+
+def test_pause_after_a_streak_is_not_warned_again(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(main, "_ig_last_stopped", {})
+    caplog.set_level(logging.WARNING, logger=main.logger.name)
+
+    main._log_instagram_tick(1, TickResult(stopped="paused"))
+
+    assert _warnings(caplog) == []

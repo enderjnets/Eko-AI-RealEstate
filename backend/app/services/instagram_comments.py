@@ -33,13 +33,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.models import (
+    AgentSettings,
     ContentPublication,
     InstagramCommentReply,
     InstagramDmState,
     PublicationPlatform,
     ReplyStatus,
 )
-from app.services.content_studio import not_our_rail
+from app.services.content_studio import caption_carries_brokerage, not_our_rail
 from app.services.fair_housing import find_violations
 from app.services.instagram_api import (
     Comment,
@@ -581,20 +582,42 @@ async def _template_blocked(db: AsyncSession, state: _State, now: datetime) -> s
         )
         return "bad_template"
     violations = find_violations(probe)
-    if not violations:
+    if violations:
+        phrases = ", ".join(sorted({v["phrase"] for v in violations}))
+        await _config_alert(
+            db,
+            state,
+            now,
+            f"fair_housing:{fingerprint(template)}",
+            "Instagram: el texto del DM no pasa Fair Housing",
+            f"IG_COMMENT_DM_TEXT contiene frases prohibidas en publicidad de vivienda: "
+            f"{phrases}. No se envía ningún DM hasta corregirlo "
+            f"(plantilla {fingerprint(template)}).",
+        )
+        return "fair_housing"
+
+    line = (
+        await db.execute(
+            select(AgentSettings.brokerage_line).where(AgentSettings.org_id == state.org_id)
+        )
+    ).scalar_one_or_none() or ""
+    if caption_carries_brokerage(probe, line):
         return None
-    phrases = ", ".join(sorted({v["phrase"] for v in violations}))
+    if line.strip():
+        missing = f"IG_COMMENT_DM_TEXT no contiene la línea de correduría de Ajustes («{line}»)."
+    else:
+        missing = "No hay línea de correduría en Ajustes para esta organización."
     await _config_alert(
         db,
         state,
         now,
-        f"fair_housing:{fingerprint(template)}",
-        "Instagram: el texto del DM no pasa Fair Housing",
-        f"IG_COMMENT_DM_TEXT contiene frases prohibidas en publicidad de vivienda: "
-        f"{phrases}. No se envía ningún DM hasta corregirlo "
-        f"(plantilla {fingerprint(template)}).",
+        f"no_brokerage:{fingerprint(template)}",
+        "Instagram: el DM no lleva la línea de correduría",
+        "La Regla 6.10 de Colorado exige que la publicidad identifique la correduría, "
+        f"y el DM con enlace cuenta como publicidad. {missing} No se envía ningún DM "
+        f"hasta corregirlo (plantilla {fingerprint(template)}).",
     )
-    return "fair_housing"
+    return "no_brokerage"
 
 
 async def _token_died(db: AsyncSession, state: _State, now: datetime) -> None:
