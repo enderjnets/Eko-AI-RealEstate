@@ -1,0 +1,38 @@
+import pytest
+
+from app.services.instagram_rules import (
+    build_link,
+    caption_has_cta,
+    comment_asks_for_home,
+    render_dm,
+)
+
+
+@pytest.mark.parametrize(
+    "t", ["HOME", "home", "Home!", "Home 🏡", "🏰 HOME", "home.", "I want HOME please"]
+)
+def test_home_counts(t):
+    assert comment_asks_for_home(t)
+
+
+@pytest.mark.parametrize("t", ["homes", "hometown", "Homeowner here", "H O M E", "", "😍"])
+def test_not_home(t):
+    assert not comment_asks_for_home(t)
+
+
+def test_cta_phrase_case_and_spacing():
+    assert caption_has_cta("…Comment  HOME and we'll DM you…", "comment home")
+    assert not caption_has_cta("Welcome home to Capitol Hill", "comment home")
+    assert not caption_has_cta(None, "comment home")
+
+
+def test_link_keeps_query_and_puts_utm_before_fragment():
+    assert build_link("https://www.denverhomestory.com/?intent=value#consult", "piece-212") == (
+        "https://www.denverhomestory.com/?intent=value&utm_source=instagram&utm_medium=dm"
+        "&utm_campaign=home&utm_content=piece-212#consult"
+    )
+
+
+def test_render_requires_link_placeholder():
+    with pytest.raises(ValueError):
+        render_dm("no placeholder", "x")
