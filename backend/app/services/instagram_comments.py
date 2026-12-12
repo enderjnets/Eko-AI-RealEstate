@@ -14,8 +14,10 @@ rule that protects the person on the other end lives here:
   next tick and closed as `outcome_unknown` rather than sent again.
 * Never to someone who did not ask. Only posts whose caption carries the CTA,
   only comments that say HOME, never our own account.
-* Never a backlog. `since_at` is written once, when the state row is created,
-  and a pending row older than the reply window expires instead of going late.
+* Never a backlog. `since_at` is written once, when the state row is created.
+  The reply window counts from the comment, not the post, so an old CTA post
+  keeps its promise: a comment older than the window is recorded as expired,
+  and a pending row that ages out expires instead of going late.
 """
 from __future__ import annotations
 
@@ -44,6 +46,7 @@ from app.services.instagram_api import (
     CommentGone,
     GraphError,
     InstagramApi,
+    Media,
     MessagingDisabled,
     NotSent,
     RateLimited,
@@ -72,6 +75,10 @@ SENDING = "sending"
 OUTCOME_UNKNOWN = "outcome_unknown"
 
 _Row = InstagramCommentReply
+
+#: (org_id, media_id) -> (comments_count, when its comments were last read). Per
+#: process and harmless to lose: the worst case is one extra read.
+_comment_reads: dict[tuple[int, str], tuple[int, datetime]] = {}
 
 
 @dataclass
@@ -196,7 +203,7 @@ async def _run(
     for m in media:
         if result.stopped:
             break
-        if m.timestamp < window_start or not caption_has_cta(m.caption, s.IG_CTA_PHRASE):
+        if not caption_has_cta(m.caption, s.IG_CTA_PHRASE):
             continue
         try:
             comments = await api.comments(m.id)
@@ -214,7 +221,7 @@ async def _run(
             )
             continue
         result.seen += len(comments)
-        await _record(db, state, m.id, comments, result)
+        await _record(db, state, m, comments, window_start, result)
         await db.commit()
 
     expired = await db.execute(
@@ -246,12 +253,15 @@ async def _run(
 async def _record(
     db: AsyncSession,
     state: _State,
-    media_id: str,
+    media: Media,
     comments: list[Comment],
+    window_start: datetime,
     result: TickResult,
 ) -> None:
     s = get_settings()
     org_id = state.org_id
+    media_id = media.id
+    owner = (media.username or "").casefold()
     seen = set(
         (
             await db.execute(
@@ -279,12 +289,14 @@ async def _record(
             continue
 
         status, reason = ReplyStatus.PENDING, None
-        if c.user_id == s.IG_USER_ID:
+        if c.user_id == s.IG_USER_ID or (owner and (c.username or "").casefold() == owner):
             status, reason = ReplyStatus.SKIPPED, "own_account"
         elif c.timestamp < state.since_at:
             status, reason = ReplyStatus.SKIPPED, "before_since"
         elif not comment_asks_for_home(c.text):
             status, reason = ReplyStatus.SKIPPED, "not_home"
+        elif c.timestamp < window_start:
+            status, reason = ReplyStatus.SKIPPED, "expired"
         elif c.user_id in taken:
             status, reason = ReplyStatus.SKIPPED, "duplicate"
 

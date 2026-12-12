@@ -6,6 +6,7 @@ every call; alerts are counted by subject because several can fire in one test.
 """
 from __future__ import annotations
 
+import dataclasses
 import os
 from datetime import UTC, datetime, timedelta
 
@@ -15,6 +16,7 @@ from sqlalchemy import select, text
 from app.config import get_settings
 from app.db.base import get_bypass_session_factory, get_session_factory
 from app.models import (
+    AgentSettings,
     ContentKind,
     ContentLanguage,
     ContentPiece,
@@ -42,11 +44,14 @@ from app.services.tenant_context import org_scope
 
 ORG = 1
 OURS = "17840000000000001"
+OWNER = "denverhomestory"
 NOW = datetime(2026, 12, 11, 18, 0, tzinfo=UTC)
 CTA = "Croke-Patterson, 1890. Comment HOME and I'll send you the link."
 PERMALINK = "https://www.instagram.com/reel/Dgyjf6TsiG6/"
 PIECE_ID = 212
 BROKERAGE = "Engel & Voelkers · Each office independently owned and operated"
+#: What org 1 keeps in Settings: the DM's "Voelkers" must satisfy this "Völkers".
+BROKERAGE_SETTING = "Engel & Völkers"
 
 
 @pytest.fixture
@@ -97,6 +102,8 @@ class _FakeApi:
     ) -> None:
         self.media = media or []
         self.by_media = comments or {}
+        #: media id -> comments_count to report; otherwise the real count.
+        self.counts: dict[str, int] = {}
         self.errors: dict[str, Exception] = {}
         self.fail_all: Exception | None = None
         self.media_error: Exception | None = None
@@ -113,7 +120,12 @@ class _FakeApi:
         self.media_calls += 1
         if self.media_error is not None:
             raise self.media_error
-        return list(self.media)
+        return [
+            dataclasses.replace(
+                m, comments_count=self.counts.get(m.id, len(self.by_media.get(m.id, [])))
+            )
+            for m in self.media
+        ]
 
     async def comments(self, media_id: str, max_items: int = 500) -> list[Comment]:
         self.comment_calls.append(media_id)
@@ -153,6 +165,7 @@ def _media(
         permalink=permalink,
         timestamp=NOW - age,
         comments_count=1,
+        username=OWNER,
     )
 
 
@@ -162,12 +175,13 @@ def _comment(
     user: str = "u1",
     text_: str = "HOME",
     at: datetime | None = None,
+    username: str | None = None,
 ) -> Comment:
     return Comment(
         id=comment_id,
         text=text_,
         user_id=user,
-        username=f"user_{user}",
+        username=username or f"user_{user}",
         timestamp=at or NOW - timedelta(minutes=30),
     )
 
@@ -183,11 +197,31 @@ async def _limpiar() -> None:
         await db.commit()
 
 
+async def _correduria(line: str | None) -> str | None:
+    """Set org 1's brokerage line; returns the previous one."""
+    async with get_bypass_session_factory()() as db:
+        row = (
+            await db.execute(select(AgentSettings).where(AgentSettings.org_id == ORG))
+        ).scalar_one_or_none()
+        if row is None:
+            row = AgentSettings(org_id=ORG)
+            db.add(row)
+        previous = row.brokerage_line
+        row.brokerage_line = line
+        await db.commit()
+        return previous
+
+
 @pytest.fixture
 async def limpio(database_url: str):
+    # Other test files leave their own line on org 1; this one pins its own.
+    previous = await _correduria(BROKERAGE_SETTING)
+    instagram_comments._comment_reads.clear()
     await _limpiar()
     yield
     await _limpiar()
+    instagram_comments._comment_reads.clear()
+    await _correduria(previous)
 
 
 async def _estado(since: datetime = NOW - timedelta(hours=2)) -> None:
@@ -373,13 +407,11 @@ async def test_post_without_cta_is_never_read(limpio: None, avisos: _Avisos) -> 
         [
             _media("plain", caption="home sweet home"),
             _media("nocap", caption=None),
-            _media("stale", age=timedelta(days=8)),
             _media("m1"),
         ],
         {
             "plain": [_comment("p1")],
             "nocap": [_comment("n1")],
-            "stale": [_comment("s1")],
             "m1": [_comment("c1")],
         },
     )
@@ -455,6 +487,78 @@ async def test_own_account_comment_is_skipped(limpio: None, avisos: _Avisos) -> 
     assert fila.status is ReplyStatus.SKIPPED
     assert fila.reason == "own_account"
     assert fila.matched is False
+
+
+@pytest.mark.asyncio
+async def test_comment_by_the_owner_username_is_skipped(limpio: None, avisos: _Avisos) -> None:
+    """`from.id` is app-scoped and may never equal IG_USER_ID; the username still matches."""
+    await _estado()
+    api = _FakeApi(
+        [_media()], {"m1": [_comment("ours", user="scoped-999", username="DenverHomeStory")]}
+    )
+
+    await _tic(api)
+
+    assert api.attempted == []
+    fila = (await _filas())["ours"]
+    assert (fila.status, fila.reason, fila.matched) == (
+        ReplyStatus.SKIPPED,
+        "own_account",
+        False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_old_cta_post_still_answers_a_fresh_home(limpio: None, avisos: _Avisos) -> None:
+    """Spec §6bis: Croke's caption keeps its promise after day 7."""
+    await _estado()
+    api = _FakeApi([_media(age=timedelta(days=30))], {"m1": [_comment("c1")]})
+
+    result = await _tic(api)
+
+    assert [c for c, _ in api.sent] == ["c1"]
+    assert result.sent == 1
+
+
+@pytest.mark.asyncio
+async def test_home_comment_older_than_the_window_is_expired(
+    limpio: None, avisos: _Avisos
+) -> None:
+    await _estado(since=NOW - timedelta(days=30))
+    api = _FakeApi(
+        [_media(age=timedelta(days=20))],
+        {
+            "m1": [
+                _comment("late", user="u1", at=NOW - timedelta(days=8)),
+                _comment("chat", user="u2", text_="nice", at=NOW - timedelta(days=8)),
+            ]
+        },
+    )
+
+    result = await _tic(api)
+
+    assert api.attempted == []
+    filas = await _filas()
+    assert (filas["late"].status, filas["late"].reason) == (ReplyStatus.SKIPPED, "expired")
+    assert filas["chat"].reason == "not_home"
+    assert result.skipped == 2
+
+
+@pytest.mark.asyncio
+async def test_old_post_never_answers_comments_from_before_since(
+    limpio: None, avisos: _Avisos
+) -> None:
+    """Review Focus 5 holds once old posts are read: no backlog from before the switch."""
+    await _estado(since=NOW - timedelta(hours=1))
+    api = _FakeApi(
+        [_media(age=timedelta(days=30))],
+        {"m1": [_comment("before", at=NOW - timedelta(days=2))]},
+    )
+
+    await _tic(api)
+
+    assert api.attempted == []
+    assert (await _filas())["before"].reason == "before_since"
 
 
 @pytest.mark.asyncio

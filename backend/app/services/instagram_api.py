@@ -46,6 +46,7 @@ class Media:
     permalink: str
     timestamp: datetime
     comments_count: int
+    username: str | None = None
 
 
 @dataclass(frozen=True)
@@ -139,7 +140,7 @@ class InstagramApi:
             "GET",
             f"{self._base}/{self._ig_user_id}/media",
             params={
-                "fields": "id,caption,permalink,timestamp,comments_count",
+                "fields": "id,caption,permalink,timestamp,comments_count,username",
                 "limit": limit,
             },
         )
@@ -153,6 +154,7 @@ class InstagramApi:
                         permalink=m["permalink"],
                         timestamp=_parse_ts(m["timestamp"]),
                         comments_count=int(m.get("comments_count") or 0),
+                        username=m.get("username") or None,
                     )
                 )
             except (KeyError, TypeError, ValueError, AttributeError):

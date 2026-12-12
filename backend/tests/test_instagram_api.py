@@ -28,6 +28,7 @@ MEDIA = {
     "caption": "hola",
     "timestamp": "2026-12-11T10:00:00+0000",
     "comments_count": 1,
+    "username": "denverhomestory",
 }
 
 
@@ -56,6 +57,21 @@ async def test_token_travels_in_header_not_url():
     assert media[0].comments_count == 1
     assert media[0].timestamp.tzinfo is not None
     assert media[1].caption is None
+
+
+async def test_media_carries_the_owner_username():
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(
+            200, json={"data": [MEDIA, {k: v for k, v in MEDIA.items() if k != "username"}]}
+        )
+
+    media = await api(handler).recent_media(10)
+    assert "username" in seen[0].url.params["fields"].split(",")
+    assert media[0].username == "denverhomestory"
+    assert media[1].username is None
 
 
 async def test_comments_follow_paging_next():
