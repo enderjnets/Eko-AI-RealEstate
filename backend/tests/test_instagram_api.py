@@ -1,4 +1,5 @@
 import json
+import logging
 
 import httpx
 import pytest
@@ -256,3 +257,35 @@ async def test_max_items_truncates_in_the_middle_of_a_page():
 
     comments = await api(handler).comments("m", max_items=3)
     assert [c.id for c in comments] == ["c0", "c1", "c2"]
+
+
+async def test_hitting_max_items_warns_with_the_media_id_only(caplog):
+    nxt = "https://graph.facebook.com/v27.0/m1/comments?after=SECRETCURSOR"
+
+    def handler(request):
+        return httpx.Response(
+            200,
+            json={
+                "data": [{**COMMENT, "id": f"c{i}"} for i in range(3)],
+                "paging": {"next": nxt},
+            },
+        )
+
+    with caplog.at_level(logging.WARNING, logger="app.services.instagram_api"):
+        assert len(await api(handler).comments("m1", max_items=3)) == 3
+        assert len(await api(handler).comments("m2", max_items=2)) == 2
+
+    warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warned) == 2
+    assert "m1" in warned[0] and "m2" in warned[1]
+    assert not any("SECRETCURSOR" in w or "TOK123" in w for w in warned)
+
+
+async def test_reading_every_comment_does_not_warn(caplog):
+    def handler(request):
+        return httpx.Response(200, json={"data": [{**COMMENT, "id": f"c{i}"} for i in range(3)]})
+
+    with caplog.at_level(logging.WARNING, logger="app.services.instagram_api"):
+        assert len(await api(handler).comments("m1", max_items=3)) == 3
+
+    assert [r for r in caplog.records if r.levelno == logging.WARNING] == []

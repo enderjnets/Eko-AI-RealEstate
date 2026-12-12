@@ -172,7 +172,7 @@ async def poll_and_reply(
             await api.aclose()
 
     result.pending = await _count_pending(db, org_id)
-    log.info(
+    log.debug(
         "instagram comment DM tick org=%s seen=%d sent=%d skipped=%d failed=%d "
         "pending=%d stopped=%s",
         org_id, result.seen, result.sent, result.skipped, result.failed,
@@ -692,7 +692,7 @@ async def _token_died(db: AsyncSession, state: _State, now: datetime) -> None:
 
 
 async def _cap_alert(db: AsyncSession, state: _State, now: datetime, cap: int) -> None:
-    if state.cap_alerted_at is not None and state.cap_alerted_at > now - timedelta(hours=1):
+    if state.cap_alerted_at is not None and state.cap_alerted_at > now - timedelta(hours=24):
         return
     if await send_operator_alert(
         "Instagram: freno por hora alcanzado",

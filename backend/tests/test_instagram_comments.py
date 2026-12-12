@@ -7,6 +7,7 @@ every call; alerts are counted by subject because several can fire in one test.
 from __future__ import annotations
 
 import dataclasses
+import logging
 import os
 from datetime import UTC, datetime, timedelta
 
@@ -596,9 +597,8 @@ async def test_hourly_cap_leaves_rest_pending_then_sends_next_hour(
         [_media()],
         {
             "m1": [
-                _comment("c1", user="u1", at=NOW - timedelta(minutes=30)),
-                _comment("c2", user="u2", at=NOW - timedelta(minutes=20)),
-                _comment("c3", user="u3", at=NOW - timedelta(minutes=10)),
+                _comment(f"c{n}", user=f"u{n}", at=NOW - timedelta(minutes=40 - n))
+                for n in range(1, 6)
             ]
         },
     )
@@ -606,18 +606,29 @@ async def test_hourly_cap_leaves_rest_pending_then_sends_next_hour(
     first = await _tic(api)
 
     assert [c for c, _ in api.sent] == ["c1", "c2"]
-    assert (first.sent, first.pending) == (2, 1)
+    assert (first.stopped, first.sent, first.pending) == ("cap", 2, 3)
     assert (await _filas())["c3"].status is ReplyStatus.PENDING
+    assert len(avisos.con("freno")) == 1
 
-    # Same hour again: still held, and the cap alert does not repeat.
+    # Same hour again: still held.
     await _tic(api, NOW + timedelta(minutes=5))
     assert len(api.sent) == 2
 
+    # Next hour: sends resume and hit the cap again; the alert waits a day.
     later = await _tic(api, NOW + timedelta(minutes=61))
 
-    assert [c for c, _ in api.sent] == ["c1", "c2", "c3"]
-    assert (later.sent, later.pending) == (1, 0)
-    assert len(avisos.con("freno")) == 1
+    assert [c for c, _ in api.sent] == ["c1", "c2", "c3", "c4"]
+    assert (later.stopped, later.sent, later.pending) == ("cap", 2, 1)
+    assert len(avisos.con("freno")) == 1, "the cap alert repeated within 24 h"
+
+    api.by_media["m1"] += [
+        _comment(f"d{n}", user=f"v{n}", at=NOW + timedelta(hours=24, minutes=n))
+        for n in range(2)
+    ]
+    next_day = await _tic(api, NOW + timedelta(hours=25))
+
+    assert next_day.stopped == "cap"
+    assert len(avisos.con("freno")) == 2
 
 
 @pytest.mark.asyncio
@@ -1247,6 +1258,19 @@ async def test_empty_message_id_is_still_sent(limpio: None, avisos: _Avisos) -> 
     assert fila.status is ReplyStatus.SENT
     assert fila.message_id == ""
     assert api.attempted == ["c1"]
+
+
+@pytest.mark.asyncio
+async def test_routine_tick_summary_is_debug_not_info(
+    limpio: None, avisos: _Avisos, caplog: pytest.LogCaptureFixture
+) -> None:
+    await _estado()
+    caplog.set_level(logging.DEBUG, logger=instagram_comments.log.name)
+
+    await _tic(_FakeApi([_media()], {"m1": []}))
+
+    resumen = [r for r in caplog.records if "instagram comment DM tick" in r.getMessage()]
+    assert [r.levelno for r in resumen] == [logging.DEBUG]
 
 
 @pytest.mark.asyncio

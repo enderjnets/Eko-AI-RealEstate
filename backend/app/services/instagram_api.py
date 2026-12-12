@@ -1,7 +1,10 @@
+import logging
 from dataclasses import dataclass
 from datetime import datetime
 
 import httpx
+
+log = logging.getLogger(__name__)
 
 _TS = "%Y-%m-%dT%H:%M:%S%z"
 _RATE_CODES = {4, 17, 32, 613}
@@ -165,9 +168,11 @@ class InstagramApi:
         out: list[Comment] = []
         url: str | None = f"{self._base}/{media_id}/comments"
         params: dict | None = {"fields": "id,text,timestamp,username,from", "limit": 50}
+        left_unread = False
         while url and len(out) < max_items:
             body = await self._request("GET", url, params=params)
-            for c in self._items(body):
+            items = self._items(body)
+            for i, c in enumerate(items):
                 try:
                     sender = c.get("from")
                     if not isinstance(sender, dict) or not sender.get("id"):
@@ -186,11 +191,17 @@ class InstagramApi:
                 except (KeyError, TypeError, ValueError, AttributeError):
                     continue
                 if len(out) >= max_items:
+                    left_unread = i + 1 < len(items)
                     break
             paging = body.get("paging")
             nxt = paging.get("next") if isinstance(paging, dict) else None
             url = nxt if isinstance(nxt, str) and nxt else None
             params = None
+        if left_unread or (url and len(out) >= max_items):
+            log.warning(
+                "instagram comments: stopped at max_items=%d for media=%s, the rest unread",
+                max_items, media_id,
+            )
         return out
 
     async def send_private_reply(self, comment_id: str, text: str) -> str:
