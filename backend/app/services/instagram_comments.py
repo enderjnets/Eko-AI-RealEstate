@@ -632,7 +632,9 @@ async def _template_blocked(db: AsyncSession, state: _State, now: datetime) -> s
     if caption_carries_brokerage(probe, line):
         return None
     if line.strip():
-        missing = f"IG_COMMENT_DM_TEXT no contiene la línea de correduría de Ajustes («{line}»)."
+        missing = (
+            f"IG_COMMENT_DM_TEXT no contiene la línea de correduría de Ajustes («{line}»)."
+        )
     else:
         missing = "No hay línea de correduría en Ajustes para esta organización."
     await _config_alert(
