@@ -112,6 +112,14 @@ HANDLED = {
     # it is already more than `_SYSTEM` should be asked to carry. Losing the
     # tail of a long one beats losing the lesson.
     "content_lessons": (MODEL_TRIM, "category/text are in the clip list"),
+    # Ids and the username come from the Instagram Graph API, never typed by a
+    # stranger into our own forms: ids are numeric (about 17-20 digits against
+    # 64) and Instagram caps a username at 30 against 100. `reason` is one of
+    # five module literals; `message_id` is Meta's reply, written by the worker.
+    "instagram_comment_replies": (OURS, "Graph API ids and a 30-char username; reasons are literals"),
+    # The only bounded column is `token_fingerprint`: the first 12 hex chars
+    # of a sha256 we compute ourselves.
+    "instagram_dm_state": (OURS, "token_fingerprint is a 12-char hex slice we compute"),
 }
 
 def _models_with_bounded_text() -> list[type]:
@@ -406,6 +414,12 @@ class TestEveryUniqueStringKeyHasBeenThoughtAbout:
         # a truncated one would not collide — it would quietly stop opening the
         # page it names, for a person who could not possibly say why.
         ("listing_requests", "token"): "our own secrets.token_urlsafe(32) — 43 chars into 64",
+        # Graph API ids, stored whole: a truncated id would name another comment
+        # or person, and one that does not fit must fail loudly rather than
+        # collide. They are 17-20 digits against a column of 64.
+        ("instagram_comment_replies", "comment_id"): "Graph API id, numeric; stored whole",
+        ("instagram_comment_replies", "media_id"): "Graph API id, numeric; stored whole",
+        ("instagram_comment_replies", "ig_user_id"): "Graph API id, numeric; stored whole",
         ("organizations", "slug"): "admin-entered config",
         ("accounts", "email"): "self-registration; stripped and lowercased at the schema, bounded there",
         ("allowed_users", "email"): "admin-entered, must not be silently altered",

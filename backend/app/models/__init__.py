@@ -30,6 +30,7 @@ from app.models.content import (
 )
 from app.models.conversation import Conversation, ConversationStatus
 from app.models.follow_up import FollowUp, FollowUpKind, FollowUpStatus
+from app.models.instagram_dm import InstagramCommentReply, InstagramDmState, ReplyStatus
 from app.models.landing import (
     LANDING_EVENT_TYPES,
     LANDING_SECTIONS,
@@ -112,6 +113,9 @@ __all__: list[str] = [
     "LeadStatus",
     "ListingRequest",
     "ListingRequestStatus",
+    "InstagramCommentReply",
+    "InstagramDmState",
+    "ReplyStatus",
     "CALLBACK_TEXT_MAX",
     "MAX_SELECTED",
     "Message",
