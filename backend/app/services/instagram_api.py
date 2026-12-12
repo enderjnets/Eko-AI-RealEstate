@@ -31,6 +31,10 @@ class CommentGone(GraphError):
     pass
 
 
+class SendOutcomeUnknown(GraphError):
+    """The request may have reached Instagram; the caller must never retry it."""
+
+
 @dataclass(frozen=True)
 class Media:
     id: str
@@ -74,18 +78,37 @@ class InstagramApi:
     async def _request(
         self, method: str, url: str, *, sending: bool = False, **kwargs
     ) -> dict:
-        resp = await self._client.request(
-            method, url, headers=self._headers, timeout=20.0, **kwargs
-        )
+        try:
+            resp = await self._client.request(
+                method, url, headers=self._headers, timeout=20.0, **kwargs
+            )
+        except httpx.ConnectError as exc:
+            raise GraphError(0, f"connect failed: {exc}") from exc
+        except (httpx.TimeoutException, httpx.ReadError, httpx.RemoteProtocolError) as exc:
+            if sending:
+                raise SendOutcomeUnknown(0, f"send outcome unknown: {exc!r}") from exc
+            raise GraphError(0, f"transport error: {exc!r}") from exc
+        except httpx.TransportError as exc:
+            if sending:
+                raise SendOutcomeUnknown(0, f"send outcome unknown: {exc!r}") from exc
+            raise GraphError(0, f"transport error: {exc!r}") from exc
         try:
             body = resp.json()
         except ValueError:
             body = None
         err = body.get("error") if isinstance(body, dict) else None
         if isinstance(err, dict):
-            raise self._map_error(int(err.get("code") or 0), str(err.get("message", "")), sending)
-        if resp.status_code >= 400 or not isinstance(body, dict):
+            try:
+                code = int(err.get("code") or 0)
+            except (TypeError, ValueError):
+                code = 0
+            raise self._map_error(code, str(err.get("message", "")), sending)
+        if resp.status_code >= 400:
             raise GraphError(resp.status_code, resp.text[:200])
+        if not isinstance(body, dict):
+            if sending:
+                return {}
+            raise GraphError(0, "unexpected response body")
         return body
 
     @staticmethod
@@ -100,6 +123,13 @@ class InstagramApi:
             return CommentGone(code, message)
         return GraphError(code, message)
 
+    @staticmethod
+    def _items(body: dict) -> list:
+        data = body.get("data")
+        if not isinstance(data, list):
+            raise GraphError(0, "unexpected response: data is not a list")
+        return data
+
     async def recent_media(self, limit: int) -> list[Media]:
         body = await self._request(
             "GET",
@@ -109,16 +139,21 @@ class InstagramApi:
                 "limit": limit,
             },
         )
-        return [
-            Media(
-                id=m["id"],
-                caption=m.get("caption"),
-                permalink=m["permalink"],
-                timestamp=_parse_ts(m["timestamp"]),
-                comments_count=int(m.get("comments_count", 0)),
-            )
-            for m in body.get("data", [])
-        ]
+        out: list[Media] = []
+        for m in self._items(body):
+            try:
+                out.append(
+                    Media(
+                        id=str(m["id"]),
+                        caption=m.get("caption"),
+                        permalink=m["permalink"],
+                        timestamp=_parse_ts(m["timestamp"]),
+                        comments_count=int(m.get("comments_count") or 0),
+                    )
+                )
+            except (KeyError, TypeError, ValueError, AttributeError):
+                continue
+        return out
 
     async def comments(self, media_id: str, max_items: int = 500) -> list[Comment]:
         out: list[Comment] = []
@@ -126,23 +161,29 @@ class InstagramApi:
         params: dict | None = {"fields": "id,text,timestamp,username,from", "limit": 50}
         while url and len(out) < max_items:
             body = await self._request("GET", url, params=params)
-            for c in body.get("data", []):
-                sender = c.get("from") or {}
-                if not sender.get("id"):
-                    continue
-                username = sender.get("username") or c.get("username")
-                out.append(
-                    Comment(
-                        id=c["id"],
-                        text=c.get("text", ""),
-                        user_id=str(sender["id"]),
-                        username=username[:100] if username else None,
-                        timestamp=_parse_ts(c["timestamp"]),
+            for c in self._items(body):
+                try:
+                    sender = c.get("from")
+                    if not isinstance(sender, dict) or not sender.get("id"):
+                        continue
+                    username = sender.get("username") or c.get("username")
+                    out.append(
+                        Comment(
+                            id=str(c["id"]),
+                            text=c.get("text") or "",
+                            user_id=str(sender["id"]),
+                            username=username[:100] if isinstance(username, str) and username
+                            else None,
+                            timestamp=_parse_ts(c["timestamp"]),
+                        )
                     )
-                )
+                except (KeyError, TypeError, ValueError, AttributeError):
+                    continue
                 if len(out) >= max_items:
                     break
-            url = body.get("paging", {}).get("next")
+            paging = body.get("paging")
+            nxt = paging.get("next") if isinstance(paging, dict) else None
+            url = nxt if isinstance(nxt, str) and nxt else None
             params = None
         return out
 
@@ -153,4 +194,5 @@ class InstagramApi:
             sending=True,
             json={"recipient": {"comment_id": comment_id}, "message": {"text": text}},
         )
-        return str(body["message_id"])
+        message_id = body.get("message_id")
+        return str(message_id) if message_id else ""

@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 
@@ -7,6 +9,7 @@ from app.services.instagram_api import (
     InstagramApi,
     MessagingDisabled,
     RateLimited,
+    SendOutcomeUnknown,
     TokenDead,
 )
 
@@ -29,7 +32,7 @@ MEDIA = {
 
 def api(handler):
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    return InstagramApi("T", "999", "v27.0", client=client)
+    return InstagramApi("TOK123", "999", "v27.0", client=client)
 
 
 def error(code, message="boom", status=400):
@@ -40,8 +43,8 @@ async def test_token_travels_in_header_not_url():
     seen = []
 
     def handler(request):
-        assert request.headers["authorization"] == "Bearer T"
-        assert "T" not in str(request.url).replace("graph.facebook.com", "")
+        assert request.headers["authorization"] == "Bearer TOK123"
+        assert "TOK123" not in str(request.url)
         assert "access_token" not in str(request.url)
         seen.append(request)
         return httpx.Response(200, json={"data": [MEDIA, {**MEDIA, "id": "2", "caption": None}]})
@@ -60,7 +63,7 @@ async def test_comments_follow_paging_next():
 
     def handler(request):
         calls.append(str(request.url))
-        assert request.headers["authorization"] == "Bearer T"
+        assert request.headers["authorization"] == "Bearer TOK123"
         if "after=XYZ" in str(request.url):
             return httpx.Response(200, json={"data": [{**COMMENT, "id": "c3"}]})
         return httpx.Response(
@@ -99,9 +102,7 @@ async def test_send_returns_message_id():
     def handler(request):
         assert request.method == "POST"
         assert request.url.path == "/v27.0/999/messages"
-        assert request.headers["authorization"] == "Bearer T"
-        import json
-
+        assert request.headers["authorization"] == "Bearer TOK123"
         assert json.loads(request.content) == {
             "recipient": {"comment_id": "c1"},
             "message": {"text": "hi"},
@@ -139,3 +140,102 @@ async def test_other_errors_are_plain_graph_error():
     with pytest.raises(GraphError) as e:
         await api(lambda r: httpx.Response(502, text="<html>bad gateway</html>")).recent_media(1)
     assert type(e.value) is GraphError and e.value.code == 502
+
+
+async def test_send_without_message_id_never_raises():
+    def handler(request):
+        return httpx.Response(200, json={"recipient_id": "1"})
+
+    assert await api(handler).send_private_reply("c", "t") == ""
+    assert await api(lambda r: httpx.Response(200, text="ok")).send_private_reply("c", "t") == ""
+
+
+@pytest.mark.parametrize("exc", [httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError])
+async def test_send_transport_failure_is_outcome_unknown(exc):
+    def handler(request):
+        raise exc("x", request=request)
+
+    with pytest.raises(SendOutcomeUnknown) as e:
+        await api(handler).send_private_reply("c", "t")
+    assert e.value.code == 0
+
+
+async def test_connect_error_is_plain_graph_error_on_any_call():
+    def handler(request):
+        raise httpx.ConnectError("nope", request=request)
+
+    for call in (
+        lambda a: a.send_private_reply("c", "t"),
+        lambda a: a.recent_media(1),
+    ):
+        with pytest.raises(GraphError) as e:
+            await call(api(handler))
+        assert type(e.value) is GraphError and e.value.code == 0
+
+
+async def test_read_transport_error_is_graph_error():
+    def handler(request):
+        raise httpx.ReadTimeout("slow", request=request)
+
+    with pytest.raises(GraphError) as e:
+        await api(handler).comments("m")
+    assert type(e.value) is GraphError and e.value.code == 0
+
+
+async def test_malformed_comment_between_good_ones_is_skipped():
+    bad = [
+        {"id": "b1", "text": "x", "from": "notadict", "timestamp": COMMENT["timestamp"]},
+        {"id": "b2", "text": "x", "from": {"id": "5"}, "timestamp": "garbage"},
+        {"text": "x", "from": {"id": "5"}, "timestamp": COMMENT["timestamp"]},
+        "junk",
+    ]
+
+    def handler(request):
+        data = [COMMENT, *bad, {**COMMENT, "id": "c2"}]
+        return httpx.Response(200, json={"data": data})
+
+    comments = await api(handler).comments("m")
+    assert [c.id for c in comments] == ["18118412747061880", "c2"]
+
+
+async def test_malformed_media_is_skipped():
+    def handler(request):
+        no_link = {k: v for k, v in MEDIA.items() if k != "permalink"}
+        return httpx.Response(200, json={"data": [no_link, MEDIA]})
+
+    assert [m.id for m in await api(handler).recent_media(5)] == [MEDIA["id"]]
+
+
+@pytest.mark.parametrize("paging", [None, "x", []])
+async def test_paging_null_or_non_dict_ends_pages(paging):
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(200, json={"data": [COMMENT], "paging": paging})
+
+    assert len(await api(handler).comments("m")) == 1
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("body", [[1], {"data": None}, {"nodata": 1}])
+async def test_unexpected_body_shape_is_graph_error(body):
+    with pytest.raises(GraphError) as e:
+        await api(lambda r: httpx.Response(200, json=body)).comments("m")
+    assert e.value.code == 0
+
+
+async def test_non_int_error_code_is_graph_error():
+    resp = httpx.Response(400, json={"error": {"code": "oops", "message": "m"}})
+    with pytest.raises(GraphError) as e:
+        await api(lambda r: resp).recent_media(1)
+    assert type(e.value) is GraphError and e.value.code == 0
+
+
+async def test_max_items_truncates_in_the_middle_of_a_page():
+    def handler(request):
+        data = [{**COMMENT, "id": f"c{i}"} for i in range(5)]
+        return httpx.Response(200, json={"data": data, "paging": {"next": "https://x/y?a=1"}})
+
+    comments = await api(handler).comments("m", max_items=3)
+    assert [c.id for c in comments] == ["c0", "c1", "c2"]
