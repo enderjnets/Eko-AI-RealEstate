@@ -107,6 +107,8 @@ def upgrade() -> None:
         sa.Column("failures_alerted_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("config_alert_key", sa.String(length=64), nullable=True),
         sa.Column("config_alerted_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("sends_paused_until", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("read_failures", sa.Integer(), server_default="0", nullable=False),
         sa.Column(
             "updated_at",
             sa.DateTime(timezone=True),

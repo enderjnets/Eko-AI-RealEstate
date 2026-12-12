@@ -66,6 +66,7 @@ log = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 3
 FAILURE_STREAK = 3
+SEND_PAUSE = timedelta(minutes=30)
 _ID_MAX = 64
 _MESSAGE_ID_MAX = 128
 _REASON_MAX = 32
@@ -103,6 +104,8 @@ class _State:
     failures_alerted_at: datetime | None
     config_alert_key: str | None
     config_alerted_at: datetime | None
+    sends_paused_until: datetime | None
+    read_failures: int
 
 
 def _gives_a_dm():
@@ -239,7 +242,10 @@ async def _run(
     await db.commit()
 
     if result.stopped is None:
-        await _deliver_pending(db, api, state, now, permalinks, result)
+        if state.sends_paused_until is not None and now < state.sends_paused_until:
+            result.stopped = "paused"
+        else:
+            await _deliver_pending(db, api, state, now, permalinks, result)
 
     if state.first_dm_alerted_at is None and await _any_sent(db, state.org_id):
         if await send_operator_alert(
@@ -468,8 +474,11 @@ async def _deliver_pending(
             # rejects) would fail the rest too, and an ambiguous failure may
             # still have delivered: stop instead of walking the whole queue.
             result.stopped = "failure_streak"
+            await _set_state(db, state, sends_paused_until=now + SEND_PAUSE)
+            await db.commit()
             log.warning(
-                "instagram comment DM: %d failed sends in a row, sends stop for this tick", streak
+                "instagram comment DM: %d failed sends in a row, sends paused until %s",
+                streak, state.sends_paused_until.isoformat(),
             )
             await _failures_alert(
                 db,
@@ -477,7 +486,8 @@ async def _deliver_pending(
                 now,
                 "Instagram: varios fallos seguidos al enviar DMs",
                 f"{streak} DMs seguidos acabaron en `failed` en el mismo tic y los envíos "
-                "se pararon hasta el siguiente. Mira la columna `error` de "
+                f"se pausan {int(SEND_PAUSE.total_seconds() // 60)} minutos; los comentarios "
+                "siguen registrándose como pendientes. Mira la columna `error` de "
                 "instagram_comment_replies.",
             )
             return
@@ -698,6 +708,8 @@ async def _load_state(db: AsyncSession, org_id: int, now: datetime) -> _State:
                 InstagramDmState.failures_alerted_at,
                 InstagramDmState.config_alert_key,
                 InstagramDmState.config_alerted_at,
+                InstagramDmState.sends_paused_until,
+                InstagramDmState.read_failures,
             ).where(InstagramDmState.org_id == org_id)
         )
     ).one()

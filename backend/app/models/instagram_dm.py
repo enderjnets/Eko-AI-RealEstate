@@ -114,6 +114,15 @@ class InstagramDmState(Base):
     config_alerted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    #: Set after a failure streak: a lasting Meta error would otherwise turn three
+    #: more pending rows into terminal `failed` on every tick.
+    sends_paused_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    #: Consecutive ticks with a failed media or comment read.
+    read_failures: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )

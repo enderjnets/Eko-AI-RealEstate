@@ -835,8 +835,9 @@ async def test_three_failures_in_a_row_alert_once_a_day(
     ]
     for c in api.by_media["m1"]:
         api.errors[c.id] = CommentGone(100, "gone")
-    await _tic(api, NOW + timedelta(minutes=10))
+    second = await _tic(api, NOW + timedelta(minutes=31))
 
+    assert second.stopped == "failure_streak"
     assert len(avisos.con("fallos")) == 1
 
 
@@ -1168,7 +1169,7 @@ async def test_messaging_disabled_still_alerts_after_a_failure_streak_alert(
 
     api.by_media["m1"].append(_comment("d1", user="v1", at=NOW + timedelta(minutes=1)))
     api.fail_all = MessagingDisabled(200, "This app is not allowed Direct Messaging")
-    await _tic(api, NOW + timedelta(minutes=2))
+    await _tic(api, NOW + timedelta(minutes=31))
 
     assert len(avisos.con("mensajes")) == 1
 
@@ -1219,6 +1220,71 @@ async def test_failure_streak_stops_the_tick_and_leaves_the_rest_pending(
         assert filas[left].attempts == 0
     assert result.pending == 2
     assert len(avisos.con("fallos")) == 1
+
+
+@pytest.mark.asyncio
+async def test_failure_streak_pauses_sends_for_thirty_minutes(
+    limpio: None, avisos: _Avisos
+) -> None:
+    """A lasting Meta error must not burn three pending rows into `failed` every tick."""
+    await _estado()
+    comments = [
+        _comment(f"c{n}", user=f"u{n}", at=NOW - timedelta(minutes=50 - n)) for n in range(5)
+    ]
+    api = _FakeApi([_media()], {"m1": comments})
+    api.fail_all = GraphError(2, "Service temporarily unavailable")
+
+    await _tic(api)
+
+    estado = await _leer_estado()
+    assert estado is not None and estado.sends_paused_until == NOW + timedelta(minutes=30)
+
+    api.by_media["m1"].append(_comment("new", user="u9", at=NOW + timedelta(minutes=5)))
+    paused = await _tic(api, NOW + timedelta(minutes=10))
+
+    assert paused.stopped == "paused"
+    assert api.attempted == ["c0", "c1", "c2"], "a paused tick still sent"
+    filas = await _filas()
+    assert filas["new"].status is ReplyStatus.PENDING
+    for left in ("c3", "c4", "new"):
+        assert (filas[left].status, filas[left].attempts) == (ReplyStatus.PENDING, 0)
+    assert paused.pending == 3
+    assert len(avisos.con("fallos")) == 1
+
+    api.fail_all = None
+    resumed = await _tic(api, NOW + timedelta(minutes=30))
+
+    assert resumed.stopped is None
+    assert [c for c, _ in api.sent] == ["c3", "c4", "new"]
+
+
+@pytest.mark.asyncio
+async def test_paused_tick_still_closes_crashed_sends_and_expires(
+    limpio: None, avisos: _Avisos
+) -> None:
+    await _estado(since=NOW - timedelta(days=30))
+    async with get_bypass_session_factory()() as db:
+        await db.execute(
+            text(
+                "UPDATE instagram_dm_state SET sends_paused_until = :t WHERE org_id = :o"
+            ),
+            {"t": NOW + timedelta(minutes=20), "o": ORG},
+        )
+        await db.commit()
+    await _fila("crashed", status=ReplyStatus.PENDING, reason="sending", user="u1")
+    await _fila("old", status=ReplyStatus.PENDING, user="u2", at=NOW - timedelta(days=8))
+    api = _FakeApi([], {})
+
+    result = await _tic(api)
+
+    assert result.stopped == "paused"
+    filas = await _filas()
+    assert (filas["crashed"].status, filas["crashed"].reason) == (
+        ReplyStatus.FAILED,
+        "outcome_unknown",
+    )
+    assert (filas["old"].status, filas["old"].reason) == (ReplyStatus.SKIPPED, "expired")
+    assert api.attempted == []
 
 
 @pytest.mark.asyncio
