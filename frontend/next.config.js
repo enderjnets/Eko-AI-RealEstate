@@ -152,6 +152,18 @@ const nextConfig = {
       // "Home, in six pieces" (the exploded-house video) ends with "denverhomestory.com/build". It is not a legend, so it is
       // not in LEGEND_PAGES: it lands on `/start` (speak with an advisor) with the same video tags, utm_content=build.
       legend("build"),
+      // The Instagram comment DM sends `/h/<piece>`: Instagram prints a link in full, and the long tagged one read as spam.
+      // The tags must match backend `instagram_rules.build_link` on IG_COMMENT_DM_URL.
+      {
+        source: "/h/:piece(\\d{1,9})",
+        destination: "/?intent=value&utm_source=instagram&utm_medium=dm&utm_campaign=home&utm_content=piece-:piece#consult",
+        permanent: false,
+      },
+      {
+        source: "/h/ig-:media(\\d{1,25})",
+        destination: "/?intent=value&utm_source=instagram&utm_medium=dm&utm_campaign=home&utm_content=ig-:media#consult",
+        permanent: false,
+      },
     ];
   },
   async headers() {

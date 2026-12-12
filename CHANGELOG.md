@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.144.1] — 2026-12-12
+
+- Instagram: the comment DM now shows a short link (`https://www.denverhomestory.com/h/<piece>`) instead of the long tagged URL. The site's `/h/` redirect adds the same tags, so each lead still shows which video it came from.
+
 ## [0.144.0] — 2026-12-12
 
 - Instagram: comment "HOME" on a post, get the valuation link by DM. Every minute (`IG_COMMENT_POLL_SECONDS`) the worker reads new comments on the @denverhomestory posts, among the 15 most recent (`IG_MEDIA_LOOKBACK`), whose caption says «Comment HOME», whatever the post's age; whoever writes HOME gets one private DM linking to the valuation page with UTMs. The 7-day reply window (`IG_REPLY_WINDOW_DAYS`) counts from the comment, not the post: an older HOME comment is recorded as expired and never answered. The DM must carry the organization's brokerage line from Settings (Colorado Rule 6.10), or nothing is sent and the operator is alerted. Limits: 60 per hour (`IG_COMMENT_DM_MAX_PER_HOUR`), one per person per post, no backlog from before activation; after three failed sends in a row, sending pauses for 30 minutes while comments keep being recorded as pending. Fifteen ticks in a row with a failed read alert the operator. Ticks are serialized per organization with a Postgres advisory lock. Off by default (`IG_COMMENT_DM_ENABLED=false`); it refuses to start if enabled without `IG_ACCESS_TOKEN` or `IG_USER_ID`.
