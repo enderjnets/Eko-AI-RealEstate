@@ -187,6 +187,7 @@ def _comment(
 
 
 async def _limpiar() -> None:
+    instagram_comments._comment_reads.clear()
     async with get_bypass_session_factory()() as db:
         await db.execute(text("DELETE FROM instagram_comment_replies"))
         await db.execute(text("DELETE FROM instagram_dm_state"))
@@ -216,11 +217,9 @@ async def _correduria(line: str | None) -> str | None:
 async def limpio(database_url: str):
     # Other test files leave their own line on org 1; this one pins its own.
     previous = await _correduria(BROKERAGE_SETTING)
-    instagram_comments._comment_reads.clear()
     await _limpiar()
     yield
     await _limpiar()
-    instagram_comments._comment_reads.clear()
     await _correduria(previous)
 
 
@@ -1090,6 +1089,130 @@ async def test_failed_comment_read_skips_only_that_post(limpio: None, avisos: _A
     assert result.stopped is None
     assert [c for c, _ in api.sent] == ["c1"]
     assert "b1" not in await _filas()
+
+
+@pytest.mark.asyncio
+async def test_reads_failing_fifteen_ticks_alert_once_a_day(
+    limpio: None, avisos: _Avisos
+) -> None:
+    await _estado()
+    api = _FakeApi()
+    api.media_error = GraphError(2, "Service temporarily unavailable")
+
+    for minute in range(14):
+        await _tic(api, NOW + timedelta(minutes=minute))
+    estado = await _leer_estado()
+    assert estado is not None and estado.read_failures == 14
+    assert avisos.con("leer") == []
+
+    for minute in range(14, 30):
+        assert (await _tic(api, NOW + timedelta(minutes=minute))).stopped == "read_failed"
+
+    alertas = avisos.con("leer")
+    assert len(alertas) == 1, "the read alert repeated within 24 h"
+    body = alertas[0][1]
+    assert "no están saliendo" in body
+    assert "código 2" in body and "Service temporarily unavailable" in body
+    estado = await _leer_estado()
+    assert estado is not None and estado.config_alert_key == "read_failed:2"
+    assert estado.read_failures == 30
+
+    await _tic(api, NOW + timedelta(hours=25))
+    assert len(avisos.con("leer")) == 2, "a lasting read failure went silent for good"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_comment_read_counts_as_a_read_failure(
+    limpio: None, avisos: _Avisos
+) -> None:
+    await _estado()
+    api = _FakeApi(
+        [_media("bad"), _media("m1")],
+        {"bad": [_comment("b1", user="u9")], "m1": [_comment("c1")]},
+    )
+    api.comment_errors["bad"] = GraphError(1, "unknown error")
+
+    result = await _tic(api)
+
+    assert result.stopped is None
+    estado = await _leer_estado()
+    assert estado is not None and estado.read_failures == 1
+
+
+@pytest.mark.asyncio
+async def test_read_failures_reset_after_a_clean_tick(limpio: None, avisos: _Avisos) -> None:
+    await _estado()
+    api = _FakeApi([_media()], {"m1": [_comment("c1")]})
+    api.media_error = RateLimited(4, "Application request limit reached")
+    for minute in range(3):
+        await _tic(api, NOW + timedelta(minutes=minute))
+    estado = await _leer_estado()
+    assert estado is not None and estado.read_failures == 3
+
+    api.media_error = None
+    await _tic(api, NOW + timedelta(minutes=3))
+
+    estado = await _leer_estado()
+    assert estado is not None and estado.read_failures == 0
+
+
+@pytest.mark.asyncio
+async def test_unchanged_comment_count_skips_the_comment_read(
+    limpio: None, avisos: _Avisos
+) -> None:
+    """Spec §5.2: one media read a minute, not one comment read per CTA post."""
+    await _estado()
+    api = _FakeApi([_media()], {"m1": [_comment("c1")]})
+
+    await _tic(api)
+    await _tic(api, NOW + timedelta(minutes=1))
+    await _tic(api, NOW + timedelta(minutes=9, seconds=59))
+
+    assert api.comment_calls == ["m1"]
+    assert api.media_calls == 3
+
+
+@pytest.mark.asyncio
+async def test_changed_comment_count_reads_again(limpio: None, avisos: _Avisos) -> None:
+    await _estado()
+    api = _FakeApi([_media()], {"m1": [_comment("c1")]})
+
+    await _tic(api)
+    api.by_media["m1"].append(_comment("c2", user="u2", at=NOW))
+    await _tic(api, NOW + timedelta(minutes=1))
+
+    assert api.comment_calls == ["m1", "m1"]
+    assert [c for c, _ in api.sent] == ["c1", "c2"]
+
+
+@pytest.mark.asyncio
+async def test_comments_are_read_again_after_ten_minutes(
+    limpio: None, avisos: _Avisos
+) -> None:
+    """A deleted comment and a new one leave the count unchanged."""
+    await _estado()
+    api = _FakeApi([_media()], {"m1": [_comment("c1")]})
+
+    await _tic(api)
+    api.by_media["m1"] = [_comment("c2", user="u2", at=NOW)]
+    await _tic(api, NOW + timedelta(minutes=10))
+
+    assert api.comment_calls == ["m1", "m1"]
+    assert [c for c, _ in api.sent] == ["c1", "c2"]
+
+
+@pytest.mark.asyncio
+async def test_failed_comment_read_is_not_cached(limpio: None, avisos: _Avisos) -> None:
+    await _estado()
+    api = _FakeApi([_media()], {"m1": [_comment("c1")]})
+    api.comment_errors["m1"] = GraphError(1, "unknown error")
+
+    await _tic(api)
+    api.comment_errors.clear()
+    await _tic(api, NOW + timedelta(minutes=1))
+
+    assert api.comment_calls == ["m1", "m1"]
+    assert [c for c, _ in api.sent] == ["c1"]
 
 
 @pytest.mark.asyncio

@@ -67,6 +67,8 @@ log = logging.getLogger(__name__)
 MAX_ATTEMPTS = 3
 FAILURE_STREAK = 3
 SEND_PAUSE = timedelta(minutes=30)
+READ_FAILURE_ALERT_AT = 15
+COMMENT_REREAD_EVERY = timedelta(minutes=10)
 _ID_MAX = 64
 _MESSAGE_ID_MAX = 128
 _REASON_MAX = 32
@@ -186,20 +188,23 @@ async def _run(
     window_start = now - timedelta(days=s.IG_REPLY_WINDOW_DAYS)
 
     permalinks: dict[str, str] = {}
+    read_error: GraphError | None = None
     try:
         media = await api.recent_media(s.IG_MEDIA_LOOKBACK)
     except TokenDead:
         await _token_died(db, state, now)
         result.stopped = "token_dead"
         return
-    except RateLimited:
+    except RateLimited as exc:
         result.stopped = "rate_limited"
+        read_error = exc
         media = []
     except GraphError as exc:
         # An API that just failed a read would fail the sends too, and each of
         # those costs a pending row an attempt or, on a timeout, its only one.
         log.warning("instagram comment DM: reading media failed code=%s", exc.code)
         result.stopped = "read_failed"
+        read_error = exc
         media = []
 
     for m in media:
@@ -209,24 +214,37 @@ async def _run(
             break
         if not caption_has_cta(m.caption, s.IG_CTA_PHRASE):
             continue
+        cache_key = (state.org_id, m.id)
+        cached = _comment_reads.get(cache_key)
+        if (
+            cached is not None
+            and cached[0] == m.comments_count
+            and now - cached[1] < COMMENT_REREAD_EVERY
+        ):
+            continue
         try:
             comments = await api.comments(m.id)
         except TokenDead:
             await _token_died(db, state, now)
             result.stopped = "token_dead"
             return
-        except RateLimited:
+        except RateLimited as exc:
             result.stopped = "rate_limited"
+            read_error = exc
             break
         except GraphError as exc:
             log.warning(
                 "instagram comment DM: reading comments of media=%s failed code=%s",
                 m.id, exc.code,
             )
+            read_error = exc
             continue
         result.seen += len(comments)
         await _record(db, state, m, comments, window_start, result)
         await db.commit()
+        _comment_reads[cache_key] = (m.comments_count, now)
+
+    await _count_read_failures(db, state, now, read_error)
 
     expired = await db.execute(
         update(_Row)
@@ -628,6 +646,30 @@ async def _template_blocked(db: AsyncSession, state: _State, now: datetime) -> s
         f"hasta corregirlo (plantilla {fingerprint(template)}).",
     )
     return "no_brokerage"
+
+
+async def _count_read_failures(
+    db: AsyncSession, state: _State, now: datetime, error: GraphError | None
+) -> None:
+    if error is None:
+        if state.read_failures:
+            await _set_state(db, state, read_failures=0)
+            await db.commit()
+        return
+    await _set_state(db, state, read_failures=state.read_failures + 1)
+    await db.commit()
+    if state.read_failures < READ_FAILURE_ALERT_AT:
+        return
+    await _config_alert(
+        db,
+        state,
+        now,
+        f"read_failed:{error.code}",
+        "Instagram: no se pueden leer los comentarios",
+        "Los DM de «comenta HOME» no están saliendo: la lectura de posts o comentarios "
+        f"de Instagram falla desde hace {state.read_failures} tics seguidos. Último error "
+        f"de Graph: código {error.code}, «{error.message[:300]}».",
+    )
 
 
 async def _token_died(db: AsyncSession, state: _State, now: datetime) -> None:
