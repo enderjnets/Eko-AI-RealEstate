@@ -32,6 +32,7 @@ from app.services.instagram_api import (
     GraphError,
     Media,
     MessagingDisabled,
+    NotSent,
     RateLimited,
     SendOutcomeUnknown,
     TokenDead,
@@ -216,6 +217,7 @@ async def _fila(
     media_id: str = "m1",
     at: datetime | None = None,
     sent_at: datetime | None = None,
+    reason: str | None = None,
 ) -> None:
     async with get_bypass_session_factory()() as db:
         db.add(
@@ -229,6 +231,7 @@ async def _fila(
                 commented_at=at or NOW - timedelta(minutes=30),
                 matched=True,
                 status=status,
+                reason=reason,
                 sent_at=sent_at,
             )
         )
@@ -534,6 +537,7 @@ async def test_comment_gone_marks_failed_and_continues(limpio: None, avisos: _Av
     filas = await _filas()
     assert filas["gone"].status is ReplyStatus.FAILED
     assert "comment does not exist" in (filas["gone"].error or "")
+    assert filas["gone"].reason is None, "a deleted comment is not an ambiguous send"
     assert filas["ok"].status is ReplyStatus.SENT
     assert (result.sent, result.failed) == (1, 1)
 
@@ -556,26 +560,157 @@ async def test_send_outcome_unknown_is_failed_and_never_retried(
 
     fila = (await _filas())["c1"]
     assert fila.status is ReplyStatus.FAILED
+    assert fila.reason == "outcome_unknown"
     assert "outcome unknown" in (fila.error or "")
     assert api.attempted == ["c1"]
 
 
 @pytest.mark.asyncio
-async def test_other_graph_error_retries_then_fails_at_three(
-    limpio: None, avisos: _Avisos
+@pytest.mark.parametrize(
+    "error",
+    [
+        GraphError(2, "Service temporarily unavailable"),
+        GraphError(1, "An unknown error occurred"),
+        GraphError(502, "Bad Gateway"),
+        GraphError(100, "Invalid parameter"),
+    ],
+)
+async def test_ambiguous_send_error_is_terminal(
+    limpio: None, avisos: _Avisos, error: GraphError
 ) -> None:
+    """Ruling A: a 5xx or a transient code does not prove the DM stayed home."""
     await _estado()
     api = _FakeApi([_media()], {"m1": [_comment("c1")]})
-    api.errors["c1"] = GraphError(2, "temporary")
+    api.errors["c1"] = error
+
+    await _tic(api)
+    api.errors.clear()
+    await _tic(api, NOW + timedelta(minutes=1))
+
+    fila = (await _filas())["c1"]
+    assert (fila.status, fila.reason) == (ReplyStatus.FAILED, "outcome_unknown")
+    assert error.message in (fila.error or "")
+    assert api.attempted == ["c1"]
+
+
+@pytest.mark.asyncio
+async def test_not_sent_retries_then_fails_at_three(limpio: None, avisos: _Avisos) -> None:
+    """Only a connection that was never made is retried."""
+    await _estado()
+    api = _FakeApi([_media()], {"m1": [_comment("c1")]})
+    api.errors["c1"] = NotSent(0, "connect failed: nope")
 
     for minute in range(3):
         await _tic(api, NOW + timedelta(minutes=minute))
         fila = (await _filas())["c1"]
         assert fila.attempts == minute + 1
+        assert fila.reason is None
     assert fila.status is ReplyStatus.FAILED
 
     await _tic(api, NOW + timedelta(minutes=5))
     assert len(api.attempted) == 3
+
+
+@pytest.mark.asyncio
+async def test_second_home_after_an_ambiguous_send_is_a_duplicate(
+    limpio: None, avisos: _Avisos
+) -> None:
+    """Ruling B, insert-time: the first DM may already be in their inbox."""
+    await _estado()
+    api = _FakeApi([_media()], {"m1": [_comment("c1", at=NOW - timedelta(minutes=30))]})
+    api.errors["c1"] = SendOutcomeUnknown(0, "send outcome unknown: ReadTimeout()")
+    await _tic(api)
+
+    api.errors.clear()
+    api.by_media["m1"].append(_comment("c2", at=NOW - timedelta(minutes=5)))
+    await _tic(api, NOW + timedelta(minutes=1))
+
+    fila = (await _filas())["c2"]
+    assert (fila.status, fila.reason) == (ReplyStatus.SKIPPED, "duplicate")
+    assert api.attempted == ["c1"]
+
+
+@pytest.mark.asyncio
+async def test_pre_send_recheck_treats_outcome_unknown_as_sent(
+    limpio: None, avisos: _Avisos
+) -> None:
+    """Ruling B, send-time."""
+    await _estado()
+    await _fila("maybe", status=ReplyStatus.FAILED, reason="outcome_unknown",
+                at=NOW - timedelta(hours=1))
+    await _fila("pend", status=ReplyStatus.PENDING)
+    api = _FakeApi([], {})
+
+    await _tic(api)
+
+    fila = (await _filas())["pend"]
+    assert (fila.status, fila.reason) == (ReplyStatus.SKIPPED, "duplicate")
+    assert api.attempted == []
+
+
+@pytest.mark.asyncio
+async def test_row_is_marked_sending_and_committed_before_the_call(
+    limpio: None, avisos: _Avisos
+) -> None:
+    """Ruling C: what a crash mid-send leaves behind must already be on disk."""
+    await _estado()
+    api = _FakeApi([_media()], {"m1": [_comment("c1")]})
+    seen: list[tuple[ReplyStatus, str | None]] = []
+
+    async def mirar(comment_id: str) -> None:
+        fila = (await _filas())[comment_id]
+        seen.append((fila.status, fila.reason))
+
+    api.before_send = mirar
+
+    await _tic(api)
+
+    assert seen == [(ReplyStatus.PENDING, "sending")]
+    fila = (await _filas())["c1"]
+    assert (fila.status, fila.reason) == (ReplyStatus.SENT, None)
+
+
+@pytest.mark.asyncio
+async def test_crashed_send_is_closed_as_outcome_unknown_at_start_of_tick(
+    limpio: None, avisos: _Avisos
+) -> None:
+    """Ruling C: a row left `sending` is never sent again, nor is its person DMed."""
+    await _estado()
+    await _fila("crashed", status=ReplyStatus.PENDING, reason="sending",
+                at=NOW - timedelta(hours=1))
+    api = _FakeApi([_media()], {"m1": [_comment("again", at=NOW - timedelta(minutes=5))]})
+
+    result = await _tic(api)
+
+    filas = await _filas()
+    assert (filas["crashed"].status, filas["crashed"].reason) == (
+        ReplyStatus.FAILED,
+        "outcome_unknown",
+    )
+    assert (filas["again"].status, filas["again"].reason) == (ReplyStatus.SKIPPED, "duplicate")
+    assert api.attempted == []
+    assert result.failed == 1
+
+
+@pytest.mark.asyncio
+async def test_send_errors_that_keep_the_row_pending_clear_sending(
+    limpio: None, avisos: _Avisos
+) -> None:
+    """Otherwise the next tick would close a row that provably never left."""
+    for error in (
+        RateLimited(4, "Application request limit reached"),
+        MessagingDisabled(200, "This app is not allowed Direct Messaging"),
+        TokenDead(190, "Error validating access token"),
+    ):
+        await _limpiar()
+        await _estado()
+        api = _FakeApi([_media()], {"m1": [_comment("c1")]})
+        api.fail_all = error
+
+        await _tic(api)
+
+        fila = (await _filas())["c1"]
+        assert (fila.status, fila.reason) == (ReplyStatus.PENDING, None), type(error)
 
 
 @pytest.mark.asyncio
@@ -854,3 +989,49 @@ async def test_api_is_closed_only_when_the_tick_built_it(
 
     assert len(built) == 1 and built[0].closed is True
     assert built[0].media_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_messaging_disabled_still_alerts_after_a_failure_streak_alert(
+    limpio: None, avisos: _Avisos
+) -> None:
+    """Ruling D: configuration alerts no longer share the failure-streak stamp."""
+    await _estado()
+    comments = [
+        _comment(f"c{n}", user=f"u{n}", at=NOW - timedelta(minutes=40 - n)) for n in range(3)
+    ]
+    api = _FakeApi([_media()], {"m1": comments})
+    for c in comments:
+        api.errors[c.id] = CommentGone(100, "gone")
+    await _tic(api)
+    assert len(avisos.con("fallos")) == 1
+
+    api.by_media["m1"].append(_comment("d1", user="v1", at=NOW + timedelta(minutes=1)))
+    api.fail_all = MessagingDisabled(200, "This app is not allowed Direct Messaging")
+    await _tic(api, NOW + timedelta(minutes=2))
+
+    assert len(avisos.con("mensajes")) == 1
+
+
+@pytest.mark.asyncio
+async def test_config_alert_repeats_for_a_new_key_and_daily_for_the_same(
+    limpio: None, avisos: _Avisos, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = get_settings()
+    await _estado()
+    api = _FakeApi()
+    monkeypatch.setattr(s, "IG_COMMENT_DM_TEXT", "Perfect for families! {link}", raising=False)
+    await _tic(api)
+    await _tic(api, NOW + timedelta(hours=1))
+    assert len(avisos.con("fair housing")) == 1
+
+    monkeypatch.setattr(s, "IG_COMMENT_DM_TEXT", "Great schools nearby! {link}", raising=False)
+    await _tic(api, NOW + timedelta(hours=2))
+    assert len(avisos.con("fair housing")) == 2, "a different template did not alert"
+
+    await _tic(api, NOW + timedelta(hours=27))
+    assert len(avisos.con("fair housing")) == 3, "the same problem went silent for good"
+
+    estado = await _leer_estado()
+    assert estado is not None and (estado.config_alert_key or "").startswith("fair_housing:")
+    assert estado.failures_alerted_at is None

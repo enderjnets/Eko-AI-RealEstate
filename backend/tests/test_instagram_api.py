@@ -8,6 +8,7 @@ from app.services.instagram_api import (
     GraphError,
     InstagramApi,
     MessagingDisabled,
+    NotSent,
     RateLimited,
     SendOutcomeUnknown,
     TokenDead,
@@ -160,7 +161,7 @@ async def test_send_transport_failure_is_outcome_unknown(exc):
     assert e.value.code == 0
 
 
-async def test_connect_error_is_plain_graph_error_on_any_call():
+async def test_connect_error_is_not_sent_on_any_call():
     def handler(request):
         raise httpx.ConnectError("nope", request=request)
 
@@ -170,7 +171,7 @@ async def test_connect_error_is_plain_graph_error_on_any_call():
     ):
         with pytest.raises(GraphError) as e:
             await call(api(handler))
-        assert type(e.value) is GraphError and e.value.code == 0
+        assert type(e.value) is NotSent and e.value.code == 0
 
 
 async def test_read_transport_error_is_graph_error():

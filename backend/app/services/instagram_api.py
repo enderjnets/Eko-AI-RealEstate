@@ -35,6 +35,10 @@ class SendOutcomeUnknown(GraphError):
     """The request may have reached Instagram; the caller must never retry it."""
 
 
+class NotSent(GraphError):
+    """The connection was never made, so nothing reached Instagram: safe to retry."""
+
+
 @dataclass(frozen=True)
 class Media:
     id: str
@@ -83,7 +87,7 @@ class InstagramApi:
                 method, url, headers=self._headers, timeout=20.0, **kwargs
             )
         except httpx.ConnectError as exc:
-            raise GraphError(0, f"connect failed: {exc}") from exc
+            raise NotSent(0, f"connect failed: {exc}") from exc
         except (httpx.TimeoutException, httpx.ReadError, httpx.RemoteProtocolError) as exc:
             if sending:
                 raise SendOutcomeUnknown(0, f"send outcome unknown: {exc!r}") from exc

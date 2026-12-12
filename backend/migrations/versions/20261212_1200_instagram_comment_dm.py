@@ -104,6 +104,8 @@ def upgrade() -> None:
         sa.Column("first_dm_alerted_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("cap_alerted_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("failures_alerted_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("config_alert_key", sa.String(length=64), nullable=True),
+        sa.Column("config_alerted_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column(
             "updated_at",
             sa.DateTime(timezone=True),

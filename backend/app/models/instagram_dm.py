@@ -70,7 +70,8 @@ class InstagramCommentReply(Base):
         default=ReplyStatus.PENDING,
         nullable=False,
     )
-    #: not_home, own_account, before_since, duplicate, expired
+    #: not_home, own_account, before_since, duplicate, expired, outcome_unknown,
+    #: and `sending` while a send is in flight.
     reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     message_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
@@ -100,6 +101,12 @@ class InstagramDmState(Base):
         DateTime(timezone=True), nullable=True
     )
     failures_alerted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    #: Which configuration problem was last alerted (e.g. `fair_housing:<template
+    #: fingerprint>`), so a different one alerts at once and the same one daily.
+    config_alert_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    config_alerted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
     updated_at: Mapped[datetime] = mapped_column(

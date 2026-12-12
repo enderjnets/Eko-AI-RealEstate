@@ -115,11 +115,16 @@ HANDLED = {
     # Ids and the username come from the Instagram Graph API, never typed by a
     # stranger into our own forms: ids are numeric (about 17-20 digits against
     # 64) and Instagram caps a username at 30 against 100. `reason` is one of
-    # five module literals; `message_id` is Meta's reply, written by the worker.
+    # the orchestrator's literals (the longest is 15); `message_id` is Meta's
+    # reply, clipped to 128 by the worker before it is written.
     "instagram_comment_replies": (OURS, "Graph API ids and a 30-char username; reasons are literals"),
-    # The only bounded column is `token_fingerprint`: the first 12 hex chars
-    # of a sha256 we compute ourselves.
-    "instagram_dm_state": (OURS, "token_fingerprint is a 12-char hex slice we compute"),
+    # Two bounded columns, both computed here: `token_fingerprint` is the first
+    # 12 hex chars of a sha256, and `config_alert_key` is a literal prefix plus
+    # that same 12-char fingerprint.
+    "instagram_dm_state": (
+        OURS,
+        "token_fingerprint and config_alert_key are short strings we compute",
+    ),
 }
 
 def _models_with_bounded_text() -> list[type]:

@@ -7,7 +7,11 @@ rule that protects the person on the other end lives here:
 * Never twice. One row per comment (`uq_ig_reply_org_comment`), one `sent`
   row per person and post (`uq_ig_one_dm_per_person_post`), a re-check right
   before each send, and a commit after each send so a crash cannot repeat one.
-  A send whose outcome is unknown is `failed`, never retried.
+  Only a send that provably never left (rate limit, no connection) is retried;
+  every other failure is `failed`, and an ambiguous one (`outcome_unknown`)
+  counts as a DM for that person and post from then on. A row is marked
+  `sending` and committed before the call, so a crash mid-send is found on the
+  next tick and closed as `outcome_unknown` rather than sent again.
 * Never to someone who did not ask. Only posts whose caption carries the CTA,
   only comments that say HOME, never our own account.
 * Never a backlog. `since_at` is written once, when the state row is created,
@@ -41,8 +45,8 @@ from app.services.instagram_api import (
     GraphError,
     InstagramApi,
     MessagingDisabled,
+    NotSent,
     RateLimited,
-    SendOutcomeUnknown,
     TokenDead,
 )
 from app.services.instagram_rules import (
@@ -62,6 +66,10 @@ _ID_MAX = 64
 _MESSAGE_ID_MAX = 128
 _REASON_MAX = 32
 _ERROR_MAX = 1000
+_CONFIG_ALERT_EVERY = timedelta(hours=24)
+
+SENDING = "sending"
+OUTCOME_UNKNOWN = "outcome_unknown"
 
 _Row = InstagramCommentReply
 
@@ -85,6 +93,15 @@ class _State:
     first_dm_alerted_at: datetime | None
     cap_alerted_at: datetime | None
     failures_alerted_at: datetime | None
+    config_alert_key: str | None
+    config_alerted_at: datetime | None
+
+
+def _gives_a_dm():
+    """A row that means this person already got, or may have got, a DM."""
+    return (_Row.status == ReplyStatus.SENT) | (
+        (_Row.status == ReplyStatus.FAILED) & (_Row.reason == OUTCOME_UNKNOWN)
+    )
 
 
 def fingerprint(value: str) -> str:
@@ -114,6 +131,7 @@ async def poll_and_reply(
 
     state = await _load_state(db, org_id, now)
     result = TickResult()
+    result.failed += await _close_crashed_sends(db, org_id)
 
     token_fp = fingerprint(s.IG_ACCESS_TOKEN)
     if state.token_dead_at is not None:
@@ -247,7 +265,7 @@ async def _record(
                 select(_Row.ig_user_id).where(
                     _Row.org_id == org_id,
                     _Row.media_id == media_id,
-                    _Row.status.in_((ReplyStatus.PENDING, ReplyStatus.SENT)),
+                    (_Row.status == ReplyStatus.PENDING) | _gives_a_dm(),
                 )
             )
         ).scalars()
@@ -342,22 +360,37 @@ async def _deliver_pending(
         utm = f"piece-{piece_id}" if piece_id is not None else f"ig-{row.media_id}"
         body = render_dm(s.IG_COMMENT_DM_TEXT, build_link(s.IG_COMMENT_DM_URL, utm))
 
+        await _update_row(db, row.id, reason=SENDING)
+        await db.commit()
         try:
             message_id = await api.send_private_reply(row.comment_id, body)
-        except (SendOutcomeUnknown, CommentGone) as exc:
-            await _fail(db, row.id, row.attempts + 1, str(exc))
-            result.failed += 1
-            streak += 1
         except RateLimited:
+            await _update_row(db, row.id, reason=None)
+            await db.commit()
             log.warning("instagram comment DM: rate limited, sends stop for this tick")
             result.stopped = "rate_limited"
             return
+        except NotSent as exc:
+            attempts = row.attempts + 1
+            if attempts >= MAX_ATTEMPTS:
+                await _fail(db, row.id, attempts, str(exc), reason=None)
+                result.failed += 1
+                streak += 1
+            else:
+                await _update_row(
+                    db, row.id, reason=None, attempts=attempts, error=str(exc)[:_ERROR_MAX]
+                )
+                await db.commit()
+                streak = 0
         except MessagingDisabled:
+            await _update_row(db, row.id, reason=None)
+            await db.commit()
             result.stopped = "messaging_disabled"
-            await _alert_daily(
+            await _config_alert(
                 db,
                 state,
                 now,
+                "messaging_disabled",
                 "Instagram: mensajes directos desactivados para la app",
                 "Instagram rechaza los DM automáticos: la cuenta no permite que "
                 "herramientas conectadas envíen mensajes. En la app de Instagram, "
@@ -368,25 +401,27 @@ async def _deliver_pending(
             )
             return
         except TokenDead:
+            await _update_row(db, row.id, reason=None)
+            await db.commit()
             await _token_died(db, state, now)
             result.stopped = "token_dead"
             return
+        except CommentGone as exc:
+            await _fail(db, row.id, row.attempts + 1, str(exc), reason=None)
+            result.failed += 1
+            streak += 1
         except GraphError as exc:
-            attempts = row.attempts + 1
-            if attempts >= MAX_ATTEMPTS:
-                await _fail(db, row.id, attempts, str(exc))
-                result.failed += 1
-                streak += 1
-            else:
-                await _update_row(db, row.id, attempts=attempts, error=str(exc)[:_ERROR_MAX])
-                await db.commit()
-                streak = 0
+            # SendOutcomeUnknown, a 5xx, Graph codes 1/2 and anything else: none
+            # of them proves the DM did not reach the person.
+            await _fail(db, row.id, row.attempts + 1, str(exc), reason=OUTCOME_UNKNOWN)
+            result.failed += 1
+            streak += 1
         except Exception as exc:  # noqa: BLE001
-            # Not a Graph error, so nobody can say whether the DM left. Treated
-            # like an unknown outcome: failed, never retried.
             log.exception("instagram comment DM: unexpected error sending comment=%s",
                           row.comment_id)
-            await _fail(db, row.id, row.attempts + 1, f"unexpected: {exc!r}")
+            await _fail(
+                db, row.id, row.attempts + 1, f"unexpected: {exc!r}", reason=OUTCOME_UNKNOWN
+            )
             result.failed += 1
             streak += 1
         else:
@@ -398,7 +433,7 @@ async def _deliver_pending(
                 result.skipped += 1
 
         if streak >= FAILURE_STREAK:
-            await _alert_daily(
+            await _failures_alert(
                 db,
                 state,
                 now,
@@ -414,7 +449,13 @@ async def _mark_sent(
     message_id = (message_id or "")[:_MESSAGE_ID_MAX]
     try:
         await _update_row(
-            db, row_id, status=ReplyStatus.SENT, message_id=message_id, sent_at=now, error=None
+            db,
+            row_id,
+            status=ReplyStatus.SENT,
+            reason=None,
+            message_id=message_id,
+            sent_at=now,
+            error=None,
         )
         await db.commit()
         return True
@@ -437,11 +478,40 @@ async def _mark_sent(
         return False
 
 
-async def _fail(db: AsyncSession, row_id: int, attempts: int, error: str) -> None:
+async def _fail(
+    db: AsyncSession, row_id: int, attempts: int, error: str, *, reason: str | None
+) -> None:
     await _update_row(
-        db, row_id, status=ReplyStatus.FAILED, attempts=attempts, error=error[:_ERROR_MAX]
+        db,
+        row_id,
+        status=ReplyStatus.FAILED,
+        reason=reason,
+        attempts=attempts,
+        error=error[:_ERROR_MAX],
     )
     await db.commit()
+
+
+async def _close_crashed_sends(db: AsyncSession, org_id: int) -> int:
+    closed = await db.execute(
+        update(_Row)
+        .where(
+            _Row.org_id == org_id,
+            _Row.status == ReplyStatus.PENDING,
+            _Row.reason == SENDING,
+        )
+        .values(
+            status=ReplyStatus.FAILED,
+            reason=OUTCOME_UNKNOWN,
+            error="the tick stopped mid-send; the DM may have gone out",
+        )
+        .execution_options(synchronize_session=False)
+    )
+    await db.commit()
+    count = closed.rowcount or 0
+    if count:
+        log.warning("instagram comment DM: %d crashed send(s) closed as outcome_unknown", count)
+    return count
 
 
 async def _update_row(db: AsyncSession, row_id: int, **values) -> None:
@@ -461,10 +531,11 @@ async def _template_blocked(db: AsyncSession, state: _State, now: datetime) -> s
     try:
         probe = render_dm(template, build_link(s.IG_COMMENT_DM_URL, "ig-0"))
     except ValueError:
-        await _alert_daily(
+        await _config_alert(
             db,
             state,
             now,
+            f"bad_template:{fingerprint(template)}",
             "Instagram: el texto del DM no tiene {link}",
             "IG_COMMENT_DM_TEXT no lleva el marcador {link}; no se envía ningún DM "
             f"hasta corregirlo (plantilla {fingerprint(template)}).",
@@ -474,10 +545,11 @@ async def _template_blocked(db: AsyncSession, state: _State, now: datetime) -> s
     if not violations:
         return None
     phrases = ", ".join(sorted({v["phrase"] for v in violations}))
-    await _alert_daily(
+    await _config_alert(
         db,
         state,
         now,
+        f"fair_housing:{fingerprint(template)}",
         "Instagram: el texto del DM no pasa Fair Housing",
         f"IG_COMMENT_DM_TEXT contiene frases prohibidas en publicidad de vivienda: "
         f"{phrases}. No se envía ningún DM hasta corregirlo "
@@ -517,12 +589,26 @@ async def _cap_alert(db: AsyncSession, state: _State, now: datetime, cap: int) -
         await db.commit()
 
 
-async def _alert_daily(
+async def _config_alert(
+    db: AsyncSession, state: _State, now: datetime, key: str, subject: str, body: str
+) -> None:
+    # A configuration problem holds every tick until a person fixes it, and the
+    # operator budget is three a day across the whole install: the same problem
+    # alerts once a day, a different one at once.
+    if (
+        state.config_alert_key == key
+        and state.config_alerted_at is not None
+        and state.config_alerted_at > now - _CONFIG_ALERT_EVERY
+    ):
+        return
+    if await send_operator_alert(subject, body):
+        await _set_state(db, state, config_alert_key=key, config_alerted_at=now)
+        await db.commit()
+
+
+async def _failures_alert(
     db: AsyncSession, state: _State, now: datetime, subject: str, body: str
 ) -> None:
-    # One stamp for every "sending is broken" alert: the operator budget is three
-    # a day across the whole install, and a level that holds for hours must not
-    # spend it once a minute.
     last = state.failures_alerted_at
     if last is not None and last > now - timedelta(hours=24):
         return
@@ -547,6 +633,8 @@ async def _load_state(db: AsyncSession, org_id: int, now: datetime) -> _State:
                 InstagramDmState.first_dm_alerted_at,
                 InstagramDmState.cap_alerted_at,
                 InstagramDmState.failures_alerted_at,
+                InstagramDmState.config_alert_key,
+                InstagramDmState.config_alerted_at,
             ).where(InstagramDmState.org_id == org_id)
         )
     ).one()
@@ -608,7 +696,7 @@ async def _person_already_has_dm(
                 _Row.org_id == org_id,
                 _Row.media_id == media_id,
                 _Row.ig_user_id == ig_user_id,
-                _Row.status == ReplyStatus.SENT,
+                _gives_a_dm(),
             )
             .limit(1)
         )
