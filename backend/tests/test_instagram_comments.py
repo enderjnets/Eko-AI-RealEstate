@@ -374,9 +374,8 @@ async def test_home_comment_on_cta_post_gets_one_dm_with_piece_utm(
     assert len(api.sent) == 1
     comment_id, body = api.sent[0]
     assert comment_id == "c1"
-    assert "utm_content=piece-212" in body
-    assert "intent=value" in body
-    assert body.index("utm_content") < body.index("#consult")
+    assert "https://www.denverhomestory.com/h/212" in body
+    assert "utm_" not in body
     assert BROKERAGE in body
     fila = (await _filas())["c1"]
     assert fila.status is ReplyStatus.SENT
@@ -397,7 +396,7 @@ async def test_post_without_publication_match_falls_back_to_media_utm(
 
     await _tic(api)
 
-    assert "utm_content=ig-m9" in api.sent[0][1]
+    assert "https://www.denverhomestory.com/h/ig-m9" in api.sent[0][1]
 
 
 @pytest.mark.asyncio

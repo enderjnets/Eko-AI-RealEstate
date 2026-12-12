@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     # Reported by / and /api/v1/health and printed at startup. Kept in step
     # with frontend/lib/version.ts: it was left at 0.0.1 for eleven releases,
     # so the API could not tell an operator which build was live.
-    APP_VERSION: str = "0.144.0"
+    APP_VERSION: str = "0.144.1"
     APP_ENV: str = "development"
     DEBUG: bool = True
     LOG_LEVEL: str = "INFO"
@@ -426,6 +426,9 @@ class Settings(BaseSettings):
     IG_USER_ID: str = ""
     IG_GRAPH_VERSION: str = "v27.0"
     IG_COMMENT_DM_URL: str = "https://www.denverhomestory.com/?intent=value#consult"
+    # What the DM shows. The frontend's `/h/<code>` redirect adds the tags that
+    # build_link would add to IG_COMMENT_DM_URL (frontend/next.config.js).
+    IG_COMMENT_DM_SHORT_URL: str = "https://www.denverhomestory.com/h/"
     IG_COMMENT_DM_TEXT: str = (
         "Thanks for commenting! 🏰 Curious what your Denver home is worth today? "
         "Start here, it's free: {link}\n\n"
@@ -703,7 +706,9 @@ class Settings(BaseSettings):
     # ─── CORS ───────────────────────────────────────────────────────────
     CORS_ORIGINS: str = "http://localhost:3000,http://localhost:3004"
 
-    @field_validator("IG_COMMENT_DM_URL", "IG_COMMENT_DM_TEXT", "IG_CTA_PHRASE")
+    @field_validator(
+        "IG_COMMENT_DM_URL", "IG_COMMENT_DM_SHORT_URL", "IG_COMMENT_DM_TEXT", "IG_CTA_PHRASE"
+    )
     @classmethod
     def _blank_means_default(cls, v: str, info) -> str:
         # An empty variable in `.env` / compose would otherwise replace the

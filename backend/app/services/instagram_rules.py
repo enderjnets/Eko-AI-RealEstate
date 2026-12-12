@@ -34,6 +34,11 @@ def build_link(base_url: str, utm_content: str) -> str:
     return urlunsplit(parts._replace(query=urlencode(query)))
 
 
+def short_link(base_url: str, utm_content: str) -> str:
+    code = utm_content.removeprefix("piece-")
+    return f"{base_url}{code}"
+
+
 def render_dm(template: str, link: str) -> str:
     if "{link}" not in template:
         raise ValueError("DM template must contain the {link} placeholder")

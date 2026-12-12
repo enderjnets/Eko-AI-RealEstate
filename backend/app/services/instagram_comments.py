@@ -58,6 +58,7 @@ from app.services.instagram_rules import (
     caption_has_cta,
     comment_asks_for_home,
     render_dm,
+    short_link,
 )
 from app.services.ops_alert import send_operator_alert
 from app.services.tenant_context import get_org_id
@@ -395,7 +396,7 @@ async def _deliver_pending(
 
         piece_id = pieces.get(permalinks.get(row.media_id, ""))
         utm = f"piece-{piece_id}" if piece_id is not None else f"ig-{row.media_id}"
-        body = render_dm(s.IG_COMMENT_DM_TEXT, build_link(s.IG_COMMENT_DM_URL, utm))
+        body = render_dm(s.IG_COMMENT_DM_TEXT, short_link(s.IG_COMMENT_DM_SHORT_URL, utm))
 
         claimed = (
             await db.execute(

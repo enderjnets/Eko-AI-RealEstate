@@ -173,6 +173,7 @@ services:
       IG_USER_ID: ${IG_USER_ID:-}
       IG_GRAPH_VERSION: ${IG_GRAPH_VERSION:-v27.0}
       IG_COMMENT_DM_URL: ${IG_COMMENT_DM_URL:-https://www.denverhomestory.com/?intent=value#consult}
+      IG_COMMENT_DM_SHORT_URL: ${IG_COMMENT_DM_SHORT_URL:-https://www.denverhomestory.com/h/}
       IG_COMMENT_DM_TEXT: ${IG_COMMENT_DM_TEXT}
       IG_COMMENT_DM_MAX_PER_HOUR: ${IG_COMMENT_DM_MAX_PER_HOUR:-60}
       IG_CTA_PHRASE: ${IG_CTA_PHRASE:-comment home}

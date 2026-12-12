@@ -1,4 +1,4 @@
-export const CURRENT_VERSION = "0.144.0";
+export const CURRENT_VERSION = "0.144.1";
 
 /** A string available in both UI languages. Rendered per the active language. */
 export interface LocalizedText {
@@ -14,6 +14,20 @@ export interface VersionEntry {
 }
 
 export const CHANGELOG: VersionEntry[] = [
+  {
+    version: "0.144.1",
+    date: "2026-12-12",
+    title: {
+      en: "Short link in the HOME DM",
+      es: "Enlace corto en el DM de HOME",
+    },
+    changes: [
+      {
+        en: "The DM now shows https://www.denverhomestory.com/h/<piece> instead of the long tagged address. The short link opens the same valuation page and still records which video the person came from.",
+        es: "El DM muestra ahora https://www.denverhomestory.com/h/<pieza> en lugar de la dirección larga con etiquetas. El enlace corto abre la misma página de valoración y sigue registrando de qué vídeo viene la persona.",
+      },
+    ],
+  },
   {
     version: "0.144.0",
     date: "2026-12-12",
