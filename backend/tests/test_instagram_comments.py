@@ -98,6 +98,9 @@ class _FakeApi:
         self.by_media = comments or {}
         self.errors: dict[str, Exception] = {}
         self.fail_all: Exception | None = None
+        self.media_error: Exception | None = None
+        self.comment_errors: dict[str, Exception] = {}
+        self.reply: str | None = None
         self.before_send = None
         self.media_calls = 0
         self.comment_calls: list[str] = []
@@ -107,10 +110,14 @@ class _FakeApi:
 
     async def recent_media(self, limit: int) -> list[Media]:
         self.media_calls += 1
+        if self.media_error is not None:
+            raise self.media_error
         return list(self.media)
 
     async def comments(self, media_id: str, max_items: int = 500) -> list[Comment]:
         self.comment_calls.append(media_id)
+        if media_id in self.comment_errors:
+            raise self.comment_errors[media_id]
         return list(self.by_media.get(media_id, []))
 
     async def send_private_reply(self, comment_id: str, text: str) -> str:
@@ -122,7 +129,7 @@ class _FakeApi:
         if comment_id in self.errors:
             raise self.errors[comment_id]
         self.sent.append((comment_id, text))
-        return f"mid-{comment_id}"
+        return f"mid-{comment_id}" if self.reply is None else self.reply
 
     async def aclose(self) -> None:
         self.closed = True
@@ -344,7 +351,7 @@ async def test_home_comment_on_cta_post_gets_one_dm_with_piece_utm(
 
 
 @pytest.mark.asyncio
-async def test_post_without_cta_falls_back_to_media_utm(
+async def test_post_without_publication_match_falls_back_to_media_utm(
     limpio: None, avisos: _Avisos
 ) -> None:
     await _estado()
@@ -732,3 +739,118 @@ async def test_race_on_unique_index_marks_duplicate_and_continues(
     assert filas["c1"].message_id == "mid-c1"
     assert filas["c2"].status is ReplyStatus.SENT
     assert result.sent == 1
+
+
+@pytest.mark.asyncio
+async def test_token_dead_on_read_stops_before_any_send(limpio: None, avisos: _Avisos) -> None:
+    """Where a dead token really shows up: the first read of the tick."""
+    await _estado()
+    await _fila("pend", status=ReplyStatus.PENDING)
+    api = _FakeApi([_media()], {"m1": []})
+    api.media_error = TokenDead(190, "Error validating access token")
+
+    first = await _tic(api)
+    second = await _tic(api, NOW + timedelta(minutes=1))
+
+    assert first.stopped == second.stopped == "token_dead"
+    assert api.attempted == []
+    assert api.media_calls == 1
+    estado = await _leer_estado()
+    assert estado is not None and estado.token_dead_at == NOW
+    assert estado.token_fingerprint and len(estado.token_fingerprint) == 12
+    assert (await _filas())["pend"].status is ReplyStatus.PENDING
+    assert len(avisos.con("token")) == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_media_read_holds_sends(limpio: None, avisos: _Avisos) -> None:
+    await _estado()
+    await _fila("pend", status=ReplyStatus.PENDING)
+    for error, stopped in (
+        (RateLimited(4, "Application request limit reached"), "rate_limited"),
+        (GraphError(0, "connect failed"), "read_failed"),
+    ):
+        api = _FakeApi()
+        api.media_error = error
+
+        result = await _tic(api)
+
+        assert result.stopped == stopped
+        assert api.attempted == []
+        assert result.pending == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_comment_read_skips_only_that_post(limpio: None, avisos: _Avisos) -> None:
+    await _estado()
+    api = _FakeApi(
+        [_media("bad"), _media("m1")],
+        {"bad": [_comment("b1", user="u9")], "m1": [_comment("c1")]},
+    )
+    api.comment_errors["bad"] = GraphError(1, "unknown error")
+
+    result = await _tic(api)
+
+    assert result.stopped is None
+    assert [c for c, _ in api.sent] == ["c1"]
+    assert "b1" not in await _filas()
+
+
+@pytest.mark.asyncio
+async def test_long_message_id_is_truncated_and_not_resent(
+    limpio: None, avisos: _Avisos
+) -> None:
+    """Ruling 3: a write failing after an accepted send would leave the row pending."""
+    await _estado()
+    api = _FakeApi([_media()], {"m1": [_comment("c1")]})
+    api.reply = "x" * 300
+
+    await _tic(api)
+    await _tic(api, NOW + timedelta(minutes=1))
+
+    fila = (await _filas())["c1"]
+    assert fila.status is ReplyStatus.SENT
+    assert fila.message_id == "x" * 128
+    assert api.attempted == ["c1"]
+
+
+@pytest.mark.asyncio
+async def test_empty_message_id_is_still_sent(limpio: None, avisos: _Avisos) -> None:
+    """Ruling 2."""
+    await _estado()
+    api = _FakeApi([_media()], {"m1": [_comment("c1")]})
+    api.reply = ""
+
+    await _tic(api)
+    await _tic(api, NOW + timedelta(minutes=1))
+
+    fila = (await _filas())["c1"]
+    assert fila.status is ReplyStatus.SENT
+    assert fila.message_id == ""
+    assert api.attempted == ["c1"]
+
+
+@pytest.mark.asyncio
+async def test_api_is_closed_only_when_the_tick_built_it(
+    limpio: None, avisos: _Avisos, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ruling 9."""
+    await _estado()
+    injected = _FakeApi([_media()], {"m1": []})
+    await _tic(injected)
+    assert injected.closed is False
+
+    built: list[_FakeApi] = []
+
+    def factory(token: str, ig_user_id: str, version: str) -> _FakeApi:
+        assert (token, ig_user_id) == ("token-a", OURS)
+        built.append(_FakeApi([_media()], {"m1": []}))
+        return built[-1]
+
+    monkeypatch.setattr(instagram_comments, "InstagramApi", factory)
+    with org_scope(ORG):
+        async with get_session_factory()() as db:
+            await poll_and_reply(db, now=NOW + timedelta(minutes=1))
+
+    assert len(built) == 1 and built[0].closed is True
+    assert built[0].media_calls == 1

@@ -167,7 +167,10 @@ async def _run(
         result.stopped = "rate_limited"
         media = []
     except GraphError as exc:
+        # An API that just failed a read would fail the sends too, and each of
+        # those costs a pending row an attempt or, on a timeout, its only one.
         log.warning("instagram comment DM: reading media failed code=%s", exc.code)
+        result.stopped = "read_failed"
         media = []
 
     for m in media:
