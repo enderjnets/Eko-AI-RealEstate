@@ -1,0 +1,734 @@
+"""One tick of «comment HOME → one Instagram DM», against real Postgres.
+
+The DMs go to real people, so what these pin down is: never twice, never to
+someone who did not ask, never a backlog. The Graph API is a fake that records
+every call; alerts are counted by subject because several can fire in one test.
+"""
+from __future__ import annotations
+
+import os
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from sqlalchemy import select, text
+
+from app.config import get_settings
+from app.db.base import get_bypass_session_factory, get_session_factory
+from app.models import (
+    ContentKind,
+    ContentLanguage,
+    ContentPiece,
+    ContentPublication,
+    ContentStatus,
+    InstagramCommentReply,
+    InstagramDmState,
+    PublicationPlatform,
+    ReplyStatus,
+)
+from app.services import instagram_comments
+from app.services.instagram_api import (
+    Comment,
+    CommentGone,
+    GraphError,
+    Media,
+    MessagingDisabled,
+    RateLimited,
+    SendOutcomeUnknown,
+    TokenDead,
+)
+from app.services.instagram_comments import poll_and_reply
+from app.services.tenant_context import org_scope
+
+ORG = 1
+OURS = "17840000000000001"
+NOW = datetime(2026, 12, 11, 18, 0, tzinfo=UTC)
+CTA = "Croke-Patterson, 1890. Comment HOME and I'll send you the link."
+PERMALINK = "https://www.instagram.com/reel/Dgyjf6TsiG6/"
+PIECE_ID = 212
+BROKERAGE = "Engel & Voelkers · Each office independently owned and operated"
+
+
+@pytest.fixture
+def database_url() -> str:
+    url = os.environ.get("DATABASE_URL", "")
+    if not url:
+        pytest.skip("DATABASE_URL not set — estos tests necesitan Postgres vivo")
+    return url
+
+
+@pytest.fixture(autouse=True)
+def _configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = get_settings()
+    monkeypatch.setattr(s, "IG_COMMENT_DM_ENABLED", True, raising=False)
+    monkeypatch.setattr(s, "CONTENT_ORG_ID", ORG, raising=False)
+    monkeypatch.setattr(s, "IG_ACCESS_TOKEN", "token-a", raising=False)
+    monkeypatch.setattr(s, "IG_USER_ID", OURS, raising=False)
+    monkeypatch.setattr(s, "IG_COMMENT_DM_MAX_PER_HOUR", 60, raising=False)
+    monkeypatch.setattr(s, "IG_REPLY_WINDOW_DAYS", 7, raising=False)
+    monkeypatch.setattr(s, "IG_CTA_PHRASE", "comment home", raising=False)
+
+
+class _Avisos:
+    def __init__(self, acepta: bool = True) -> None:
+        self.acepta = acepta
+        self.enviados: list[tuple[str, str]] = []
+
+    async def __call__(self, subject: str, body: str) -> bool:
+        self.enviados.append((subject, body))
+        return self.acepta
+
+    def con(self, palabra: str) -> list[tuple[str, str]]:
+        return [a for a in self.enviados if palabra.lower() in a[0].lower()]
+
+
+@pytest.fixture
+def avisos(monkeypatch: pytest.MonkeyPatch) -> _Avisos:
+    fake = _Avisos()
+    monkeypatch.setattr(instagram_comments, "send_operator_alert", fake)
+    return fake
+
+
+class _FakeApi:
+    def __init__(
+        self,
+        media: list[Media] | None = None,
+        comments: dict[str, list[Comment]] | None = None,
+    ) -> None:
+        self.media = media or []
+        self.by_media = comments or {}
+        self.errors: dict[str, Exception] = {}
+        self.fail_all: Exception | None = None
+        self.before_send = None
+        self.media_calls = 0
+        self.comment_calls: list[str] = []
+        self.sent: list[tuple[str, str]] = []
+        self.attempted: list[str] = []
+        self.closed = False
+
+    async def recent_media(self, limit: int) -> list[Media]:
+        self.media_calls += 1
+        return list(self.media)
+
+    async def comments(self, media_id: str, max_items: int = 500) -> list[Comment]:
+        self.comment_calls.append(media_id)
+        return list(self.by_media.get(media_id, []))
+
+    async def send_private_reply(self, comment_id: str, text: str) -> str:
+        self.attempted.append(comment_id)
+        if self.before_send is not None:
+            await self.before_send(comment_id)
+        if self.fail_all is not None:
+            raise self.fail_all
+        if comment_id in self.errors:
+            raise self.errors[comment_id]
+        self.sent.append((comment_id, text))
+        return f"mid-{comment_id}"
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+    @property
+    def calls(self) -> int:
+        return self.media_calls + len(self.comment_calls) + len(self.attempted)
+
+
+def _media(
+    media_id: str = "m1",
+    *,
+    caption: str | None = CTA,
+    permalink: str = PERMALINK,
+    age: timedelta = timedelta(days=1),
+) -> Media:
+    return Media(
+        id=media_id,
+        caption=caption,
+        permalink=permalink,
+        timestamp=NOW - age,
+        comments_count=1,
+    )
+
+
+def _comment(
+    comment_id: str,
+    *,
+    user: str = "u1",
+    text_: str = "HOME",
+    at: datetime | None = None,
+) -> Comment:
+    return Comment(
+        id=comment_id,
+        text=text_,
+        user_id=user,
+        username=f"user_{user}",
+        timestamp=at or NOW - timedelta(minutes=30),
+    )
+
+
+async def _limpiar() -> None:
+    async with get_bypass_session_factory()() as db:
+        await db.execute(text("DELETE FROM instagram_comment_replies"))
+        await db.execute(text("DELETE FROM instagram_dm_state"))
+        await db.execute(
+            text("DELETE FROM content_publications WHERE piece_id = :p"), {"p": PIECE_ID}
+        )
+        await db.execute(text("DELETE FROM content_pieces WHERE id = :p"), {"p": PIECE_ID})
+        await db.commit()
+
+
+@pytest.fixture
+async def limpio(database_url: str):
+    await _limpiar()
+    yield
+    await _limpiar()
+
+
+async def _estado(since: datetime = NOW - timedelta(hours=2)) -> None:
+    async with get_bypass_session_factory()() as db:
+        db.add(InstagramDmState(org_id=ORG, since_at=since))
+        await db.commit()
+
+
+async def _leer_estado() -> InstagramDmState | None:
+    async with get_bypass_session_factory()() as db:
+        return (
+            await db.execute(select(InstagramDmState).where(InstagramDmState.org_id == ORG))
+        ).scalar_one_or_none()
+
+
+async def _filas() -> dict[str, InstagramCommentReply]:
+    async with get_bypass_session_factory()() as db:
+        rows = (await db.execute(select(InstagramCommentReply))).scalars().all()
+        return {r.comment_id: r for r in rows}
+
+
+async def _fila(
+    comment_id: str,
+    *,
+    status: ReplyStatus,
+    user: str = "u1",
+    media_id: str = "m1",
+    at: datetime | None = None,
+    sent_at: datetime | None = None,
+) -> None:
+    async with get_bypass_session_factory()() as db:
+        db.add(
+            InstagramCommentReply(
+                org_id=ORG,
+                comment_id=comment_id,
+                media_id=media_id,
+                ig_user_id=user,
+                username="someone",
+                text="HOME",
+                commented_at=at or NOW - timedelta(minutes=30),
+                matched=True,
+                status=status,
+                sent_at=sent_at,
+            )
+        )
+        await db.commit()
+
+
+async def _tic(api: _FakeApi, now: datetime = NOW) -> instagram_comments.TickResult:
+    with org_scope(ORG):
+        async with get_session_factory()() as db:
+            return await poll_and_reply(db, api=api, now=now)
+
+
+@pytest.mark.asyncio
+async def test_disabled_does_nothing_and_calls_no_api(
+    limpio: None, avisos: _Avisos, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "IG_COMMENT_DM_ENABLED", False, raising=False)
+    api = _FakeApi([_media()], {"m1": [_comment("c1")]})
+
+    result = await _tic(api)
+
+    assert result.stopped == "disabled"
+    assert api.calls == 0
+    assert await _leer_estado() is None
+    assert await _filas() == {}
+    assert avisos.enviados == []
+
+
+@pytest.mark.asyncio
+async def test_disabled_when_token_is_empty(
+    limpio: None, avisos: _Avisos, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "IG_ACCESS_TOKEN", "", raising=False)
+    api = _FakeApi([_media()], {"m1": [_comment("c1")]})
+
+    assert (await _tic(api)).stopped == "disabled"
+    assert api.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_other_org_is_not_our_rail(limpio: None, avisos: _Avisos) -> None:
+    api = _FakeApi([_media()], {"m1": [_comment("c1")]})
+    with org_scope(2):
+        async with get_session_factory()() as db:
+            result = await poll_and_reply(db, api=api, now=NOW)
+    assert result.stopped == "not_our_rail"
+    assert api.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_first_tick_sets_since_and_ignores_older_comments(
+    limpio: None, avisos: _Avisos
+) -> None:
+    """Review Focus 5: the CTA can arrive after the comments did."""
+    api = _FakeApi([_media()], {"m1": [_comment("old", at=NOW - timedelta(minutes=10))]})
+
+    first = await _tic(api)
+
+    estado = await _leer_estado()
+    assert estado is not None and estado.since_at == NOW
+    filas = await _filas()
+    assert filas["old"].status is ReplyStatus.SKIPPED
+    assert filas["old"].reason == "before_since"
+    assert api.sent == []
+    assert first.sent == 0
+
+    api.by_media["m1"].append(_comment("new", user="u2", at=NOW + timedelta(minutes=5)))
+    second = await _tic(api, NOW + timedelta(minutes=10))
+
+    assert [c for c, _ in api.sent] == ["new"]
+    assert second.sent == 1
+    estado = await _leer_estado()
+    assert estado is not None and estado.since_at == NOW, "since_at was rewritten"
+
+
+@pytest.mark.asyncio
+async def test_home_comment_on_cta_post_gets_one_dm_with_piece_utm(
+    limpio: None, avisos: _Avisos
+) -> None:
+    async with get_bypass_session_factory()() as db:
+        db.add(
+            ContentPiece(
+                id=PIECE_ID,
+                org_id=ORG,
+                kind=ContentKind.GENERATED,
+                language=ContentLanguage.EN,
+                status=ContentStatus.PUBLISHED,
+                hook="Croke-Patterson",
+            )
+        )
+        await db.flush()
+        db.add(
+            ContentPublication(
+                org_id=ORG,
+                piece_id=PIECE_ID,
+                platform=PublicationPlatform.INSTAGRAM,
+                external_url=PERMALINK,
+            )
+        )
+        await db.commit()
+    await _estado()
+    api = _FakeApi([_media()], {"m1": [_comment("c1", text_="HOME 🏡")]})
+
+    result = await _tic(api)
+
+    assert len(api.sent) == 1
+    comment_id, body = api.sent[0]
+    assert comment_id == "c1"
+    assert "utm_content=piece-212" in body
+    assert "intent=value" in body
+    assert body.index("utm_content") < body.index("#consult")
+    assert BROKERAGE in body
+    fila = (await _filas())["c1"]
+    assert fila.status is ReplyStatus.SENT
+    assert fila.matched is True
+    assert fila.message_id == "mid-c1"
+    assert fila.sent_at == NOW
+    assert result.sent == 1 and result.pending == 0
+    assert len(avisos.con("primer")) == 1
+
+
+@pytest.mark.asyncio
+async def test_post_without_cta_falls_back_to_media_utm(
+    limpio: None, avisos: _Avisos
+) -> None:
+    await _estado()
+    api = _FakeApi([_media("m9", permalink="https://www.instagram.com/reel/other/")],
+                   {"m9": [_comment("c1")]})
+
+    await _tic(api)
+
+    assert "utm_content=ig-m9" in api.sent[0][1]
+
+
+@pytest.mark.asyncio
+async def test_post_without_cta_is_never_read(limpio: None, avisos: _Avisos) -> None:
+    await _estado()
+    api = _FakeApi(
+        [
+            _media("plain", caption="home sweet home"),
+            _media("nocap", caption=None),
+            _media("stale", age=timedelta(days=8)),
+            _media("m1"),
+        ],
+        {
+            "plain": [_comment("p1")],
+            "nocap": [_comment("n1")],
+            "stale": [_comment("s1")],
+            "m1": [_comment("c1")],
+        },
+    )
+
+    await _tic(api)
+
+    assert api.comment_calls == ["m1"]
+    assert [c for c, _ in api.sent] == ["c1"]
+
+
+@pytest.mark.asyncio
+async def test_same_person_three_times_one_dm(limpio: None, avisos: _Avisos) -> None:
+    """Review Focus 4."""
+    await _estado()
+    api = _FakeApi(
+        [_media()],
+        {
+            "m1": [
+                _comment("c3", at=NOW - timedelta(minutes=10)),
+                _comment("c1", at=NOW - timedelta(minutes=30)),
+                _comment("c2", at=NOW - timedelta(minutes=20)),
+            ]
+        },
+    )
+
+    result = await _tic(api)
+
+    assert [c for c, _ in api.sent] == ["c1"]
+    filas = await _filas()
+    assert filas["c1"].status is ReplyStatus.SENT
+    for dup in ("c2", "c3"):
+        assert filas[dup].status is ReplyStatus.SKIPPED
+        assert filas[dup].reason == "duplicate"
+    assert result.sent == 1 and result.skipped == 2
+
+
+@pytest.mark.asyncio
+async def test_duplicates_are_decided_on_insert_while_sends_are_held(
+    limpio: None, avisos: _Avisos
+) -> None:
+    """Without this, a rate-limited tick would queue three DMs for one person."""
+    await _estado()
+    api = _FakeApi(
+        [_media()],
+        {
+            "m1": [
+                _comment("c1", at=NOW - timedelta(minutes=30)),
+                _comment("c2", at=NOW - timedelta(minutes=20)),
+                _comment("c3", at=NOW - timedelta(minutes=10)),
+            ]
+        },
+    )
+    api.fail_all = RateLimited(4, "Application request limit reached")
+
+    result = await _tic(api)
+
+    assert result.stopped == "rate_limited"
+    filas = await _filas()
+    assert filas["c1"].status is ReplyStatus.PENDING
+    assert [filas[c].reason for c in ("c2", "c3")] == ["duplicate", "duplicate"]
+    assert result.pending == 1
+
+
+@pytest.mark.asyncio
+async def test_own_account_comment_is_skipped(limpio: None, avisos: _Avisos) -> None:
+    await _estado()
+    api = _FakeApi([_media()], {"m1": [_comment("ours", user=OURS)]})
+
+    await _tic(api)
+
+    assert api.sent == []
+    fila = (await _filas())["ours"]
+    assert fila.status is ReplyStatus.SKIPPED
+    assert fila.reason == "own_account"
+    assert fila.matched is False
+
+
+@pytest.mark.asyncio
+async def test_not_home_is_recorded_and_skipped(limpio: None, avisos: _Avisos) -> None:
+    await _estado()
+    api = _FakeApi([_media()], {"m1": [_comment("c1", text_="love this hometown")]})
+
+    await _tic(api)
+
+    assert api.sent == []
+    fila = (await _filas())["c1"]
+    assert (fila.status, fila.reason, fila.matched) == (ReplyStatus.SKIPPED, "not_home", False)
+
+
+@pytest.mark.asyncio
+async def test_second_tick_does_not_resend(limpio: None, avisos: _Avisos) -> None:
+    await _estado()
+    api = _FakeApi([_media()], {"m1": [_comment("c1")]})
+
+    await _tic(api)
+    again = await _tic(api, NOW + timedelta(minutes=1))
+
+    assert [c for c, _ in api.sent] == ["c1"]
+    assert again.sent == 0 and again.skipped == 0
+    assert len(await _filas()) == 1
+    assert len(avisos.con("primer")) == 1
+
+
+@pytest.mark.asyncio
+async def test_hourly_cap_leaves_rest_pending_then_sends_next_hour(
+    limpio: None, avisos: _Avisos, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "IG_COMMENT_DM_MAX_PER_HOUR", 2, raising=False)
+    await _estado()
+    api = _FakeApi(
+        [_media()],
+        {
+            "m1": [
+                _comment("c1", user="u1", at=NOW - timedelta(minutes=30)),
+                _comment("c2", user="u2", at=NOW - timedelta(minutes=20)),
+                _comment("c3", user="u3", at=NOW - timedelta(minutes=10)),
+            ]
+        },
+    )
+
+    first = await _tic(api)
+
+    assert [c for c, _ in api.sent] == ["c1", "c2"]
+    assert (first.sent, first.pending) == (2, 1)
+    assert (await _filas())["c3"].status is ReplyStatus.PENDING
+
+    # Same hour again: still held, and the cap alert does not repeat.
+    await _tic(api, NOW + timedelta(minutes=5))
+    assert len(api.sent) == 2
+
+    later = await _tic(api, NOW + timedelta(minutes=61))
+
+    assert [c for c, _ in api.sent] == ["c1", "c2", "c3"]
+    assert (later.sent, later.pending) == (1, 0)
+    assert len(avisos.con("freno")) == 1
+
+
+@pytest.mark.asyncio
+async def test_comment_gone_marks_failed_and_continues(limpio: None, avisos: _Avisos) -> None:
+    """Review Focus 2."""
+    await _estado()
+    api = _FakeApi(
+        [_media()],
+        {
+            "m1": [
+                _comment("gone", user="u1", at=NOW - timedelta(minutes=30)),
+                _comment("ok", user="u2", at=NOW - timedelta(minutes=20)),
+            ]
+        },
+    )
+    api.errors["gone"] = CommentGone(100, "comment does not exist")
+
+    result = await _tic(api)
+
+    filas = await _filas()
+    assert filas["gone"].status is ReplyStatus.FAILED
+    assert "comment does not exist" in (filas["gone"].error or "")
+    assert filas["ok"].status is ReplyStatus.SENT
+    assert (result.sent, result.failed) == (1, 1)
+
+    api.errors.clear()
+    await _tic(api, NOW + timedelta(minutes=1))
+    assert api.attempted.count("gone") == 1, "a failed comment was retried"
+
+
+@pytest.mark.asyncio
+async def test_send_outcome_unknown_is_failed_and_never_retried(
+    limpio: None, avisos: _Avisos
+) -> None:
+    await _estado()
+    api = _FakeApi([_media()], {"m1": [_comment("c1")]})
+    api.errors["c1"] = SendOutcomeUnknown(0, "send outcome unknown: ReadTimeout()")
+
+    await _tic(api)
+    api.errors.clear()
+    await _tic(api, NOW + timedelta(minutes=1))
+
+    fila = (await _filas())["c1"]
+    assert fila.status is ReplyStatus.FAILED
+    assert "outcome unknown" in (fila.error or "")
+    assert api.attempted == ["c1"]
+
+
+@pytest.mark.asyncio
+async def test_other_graph_error_retries_then_fails_at_three(
+    limpio: None, avisos: _Avisos
+) -> None:
+    await _estado()
+    api = _FakeApi([_media()], {"m1": [_comment("c1")]})
+    api.errors["c1"] = GraphError(2, "temporary")
+
+    for minute in range(3):
+        await _tic(api, NOW + timedelta(minutes=minute))
+        fila = (await _filas())["c1"]
+        assert fila.attempts == minute + 1
+    assert fila.status is ReplyStatus.FAILED
+
+    await _tic(api, NOW + timedelta(minutes=5))
+    assert len(api.attempted) == 3
+
+
+@pytest.mark.asyncio
+async def test_three_failures_in_a_row_alert_once_a_day(
+    limpio: None, avisos: _Avisos
+) -> None:
+    await _estado()
+    comments = [
+        _comment(f"c{n}", user=f"u{n}", at=NOW - timedelta(minutes=40 - n)) for n in range(4)
+    ]
+    api = _FakeApi([_media()], {"m1": comments})
+    for c in comments:
+        api.errors[c.id] = CommentGone(100, "gone")
+
+    await _tic(api)
+    api.by_media["m1"] = [
+        _comment(f"d{n}", user=f"v{n}", at=NOW + timedelta(minutes=n)) for n in range(3)
+    ]
+    for c in api.by_media["m1"]:
+        api.errors[c.id] = CommentGone(100, "gone")
+    await _tic(api, NOW + timedelta(minutes=10))
+
+    assert len(avisos.con("fallos")) == 1
+
+
+@pytest.mark.asyncio
+async def test_token_dead_stops_alerts_once_and_resumes_with_new_token(
+    limpio: None, avisos: _Avisos, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _estado()
+    api = _FakeApi([_media()], {"m1": [_comment("c1")]})
+    api.fail_all = TokenDead(190, "Error validating access token")
+
+    first = await _tic(api)
+
+    assert first.stopped == "token_dead"
+    assert (await _filas())["c1"].status is ReplyStatus.PENDING
+    estado = await _leer_estado()
+    assert estado is not None and estado.token_dead_at == NOW
+    assert estado.token_fingerprint and len(estado.token_fingerprint) == 12
+
+    calls = api.calls
+    second = await _tic(api, NOW + timedelta(minutes=1))
+    assert second.stopped == "token_dead"
+    assert api.calls == calls, "a dead token still reached the API"
+    assert len(avisos.con("token")) == 1
+
+    # Same token, still dead.
+    api.fail_all = None
+    assert (await _tic(api, NOW + timedelta(minutes=2))).stopped == "token_dead"
+
+    monkeypatch.setattr(get_settings(), "IG_ACCESS_TOKEN", "token-b", raising=False)
+    resumed = await _tic(api, NOW + timedelta(minutes=3))
+
+    assert resumed.stopped is None
+    assert [c for c, _ in api.sent] == ["c1"]
+    estado = await _leer_estado()
+    assert estado is not None and estado.token_dead_at is None
+    assert len(avisos.con("token")) == 1
+
+
+@pytest.mark.asyncio
+async def test_pending_older_than_window_expires(limpio: None, avisos: _Avisos) -> None:
+    """Review Focus 3: a pending row aging out while the token is dead is never sent late."""
+    await _estado(since=NOW - timedelta(days=30))
+    await _fila("old", status=ReplyStatus.PENDING, at=NOW - timedelta(days=7, minutes=1))
+    await _fila("fresh", status=ReplyStatus.PENDING, user="u2",
+                at=NOW - timedelta(days=6, hours=23))
+    api = _FakeApi([], {})
+
+    result = await _tic(api)
+
+    filas = await _filas()
+    assert (filas["old"].status, filas["old"].reason) == (ReplyStatus.SKIPPED, "expired")
+    assert [c for c, _ in api.sent] == ["fresh"]
+    assert result.skipped == 1
+
+
+@pytest.mark.asyncio
+async def test_fair_housing_violation_blocks_sending(
+    limpio: None, avisos: _Avisos, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        get_settings(),
+        "IG_COMMENT_DM_TEXT",
+        "Perfect for families! Start here: {link}\n\n" + BROKERAGE,
+        raising=False,
+    )
+    await _estado()
+    api = _FakeApi([_media()], {"m1": [_comment("c1")]})
+
+    first = await _tic(api)
+    second = await _tic(api, NOW + timedelta(minutes=1))
+
+    assert first.stopped == second.stopped == "fair_housing"
+    assert api.calls == 0
+    assert len(avisos.con("fair housing")) == 1
+    assert "perfect for families" in avisos.con("fair housing")[0][1]
+
+
+@pytest.mark.asyncio
+async def test_messaging_disabled_alerts_once(limpio: None, avisos: _Avisos) -> None:
+    await _estado()
+    api = _FakeApi([_media()], {"m1": [_comment("c1")]})
+    api.fail_all = MessagingDisabled(200, "This app is not allowed Direct Messaging")
+
+    first = await _tic(api)
+    second = await _tic(api, NOW + timedelta(minutes=1))
+
+    assert first.stopped == second.stopped == "messaging_disabled"
+    assert (await _filas())["c1"].status is ReplyStatus.PENDING
+    alertas = avisos.con("mensajes")
+    assert len(alertas) == 1
+    assert "Herramientas conectadas" in alertas[0][1]
+
+
+@pytest.mark.asyncio
+async def test_existing_sent_row_for_same_person_marks_duplicate(
+    limpio: None, avisos: _Avisos
+) -> None:
+    """Ruling 5: the DB is re-asked right before each send."""
+    await _estado()
+    await _fila("pend", status=ReplyStatus.PENDING)
+    await _fila("done", status=ReplyStatus.SENT, sent_at=NOW - timedelta(hours=3))
+    api = _FakeApi([], {})
+
+    result = await _tic(api)
+
+    assert api.attempted == []
+    fila = (await _filas())["pend"]
+    assert (fila.status, fila.reason) == (ReplyStatus.SKIPPED, "duplicate")
+    assert result.skipped == 1
+
+
+@pytest.mark.asyncio
+async def test_race_on_unique_index_marks_duplicate_and_continues(
+    limpio: None, avisos: _Avisos
+) -> None:
+    """Another worker records a sent DM for the same person mid-send: no crash."""
+    await _estado()
+    api = _FakeApi(
+        [_media()],
+        {
+            "m1": [
+                _comment("c1", user="u1", at=NOW - timedelta(minutes=30)),
+                _comment("c2", user="u2", at=NOW - timedelta(minutes=20)),
+            ]
+        },
+    )
+
+    async def rival(comment_id: str) -> None:
+        if comment_id == "c1":
+            await _fila("rival", status=ReplyStatus.SENT, user="u1", sent_at=NOW)
+
+    api.before_send = rival
+
+    result = await _tic(api)
+
+    filas = await _filas()
+    assert (filas["c1"].status, filas["c1"].reason) == (ReplyStatus.SKIPPED, "duplicate")
+    assert filas["c1"].message_id == "mid-c1"
+    assert filas["c2"].status is ReplyStatus.SENT
+    assert result.sent == 1
