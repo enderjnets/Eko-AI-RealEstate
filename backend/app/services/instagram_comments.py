@@ -343,8 +343,8 @@ async def _deliver_pending(
 
     streak = 0
     for row in rows:
-        sent_last_hour = await _sent_since(db, org_id, now - timedelta(hours=1))
-        if sent_last_hour >= s.IG_COMMENT_DM_MAX_PER_HOUR:
+        attempts_last_hour = await _deliveries_since(db, org_id, now - timedelta(hours=1))
+        if attempts_last_hour >= s.IG_COMMENT_DM_MAX_PER_HOUR:
             result.stopped = "cap"
             await _cap_alert(db, state, now, s.IG_COMMENT_DM_MAX_PER_HOUR)
             return
@@ -360,8 +360,23 @@ async def _deliver_pending(
         utm = f"piece-{piece_id}" if piece_id is not None else f"ig-{row.media_id}"
         body = render_dm(s.IG_COMMENT_DM_TEXT, build_link(s.IG_COMMENT_DM_URL, utm))
 
-        await _update_row(db, row.id, reason=SENDING)
+        claimed = (
+            await db.execute(
+                update(_Row)
+                .where(
+                    _Row.id == row.id,
+                    _Row.status == ReplyStatus.PENDING,
+                    _Row.reason.is_(None),
+                )
+                .values(reason=SENDING, last_attempt_at=now)
+                .returning(_Row.id)
+                .execution_options(synchronize_session=False)
+            )
+        ).scalar_one_or_none()
         await db.commit()
+        if claimed is None:
+            log.info("instagram comment DM: comment=%s claimed elsewhere, skipped", row.comment_id)
+            continue
         try:
             message_id = await api.send_private_reply(row.comment_id, body)
         except RateLimited:
@@ -371,17 +386,20 @@ async def _deliver_pending(
             result.stopped = "rate_limited"
             return
         except NotSent as exc:
+            # The network is down for every row alike: record this attempt and
+            # stop, rather than spend one attempt on each pending row.
             attempts = row.attempts + 1
             if attempts >= MAX_ATTEMPTS:
                 await _fail(db, row.id, attempts, str(exc), reason=None)
                 result.failed += 1
-                streak += 1
             else:
                 await _update_row(
                     db, row.id, reason=None, attempts=attempts, error=str(exc)[:_ERROR_MAX]
                 )
                 await db.commit()
-                streak = 0
+            log.warning("instagram comment DM: no connection, sends stop for this tick")
+            result.stopped = "network"
+            return
         except MessagingDisabled:
             await _update_row(db, row.id, reason=None)
             await db.commit()
@@ -433,14 +451,23 @@ async def _deliver_pending(
                 result.skipped += 1
 
         if streak >= FAILURE_STREAK:
+            # Whatever is failing every row (a Meta outage, a template Graph
+            # rejects) would fail the rest too, and an ambiguous failure may
+            # still have delivered: stop instead of walking the whole queue.
+            result.stopped = "failure_streak"
+            log.warning(
+                "instagram comment DM: %d failed sends in a row, sends stop for this tick", streak
+            )
             await _failures_alert(
                 db,
                 state,
                 now,
                 "Instagram: varios fallos seguidos al enviar DMs",
-                f"{streak} DMs seguidos acabaron en `failed` en el mismo tic. Mira la "
-                "columna `error` de instagram_comment_replies.",
+                f"{streak} DMs seguidos acabaron en `failed` en el mismo tic y los envíos "
+                "se pararon hasta el siguiente. Mira la columna `error` de "
+                "instagram_comment_replies.",
             )
+            return
 
 
 async def _mark_sent(
@@ -582,7 +609,8 @@ async def _cap_alert(db: AsyncSession, state: _State, now: datetime, cap: int) -
         return
     if await send_operator_alert(
         "Instagram: freno por hora alcanzado",
-        f"Se enviaron {cap} DMs en la última hora (IG_COMMENT_DM_MAX_PER_HOUR). "
+        f"Se intentaron {cap} DMs en la última hora (IG_COMMENT_DM_MAX_PER_HOUR; "
+        "cuenta también los envíos de resultado dudoso). "
         "El resto queda pendiente y sale en la hora siguiente.",
     ):
         await _set_state(db, state, cap_alerted_at=now)
@@ -662,15 +690,16 @@ async def _count_pending(db: AsyncSession, org_id: int) -> int:
     ).scalar_one()
 
 
-async def _sent_since(db: AsyncSession, org_id: int, since: datetime) -> int:
+async def _deliveries_since(db: AsyncSession, org_id: int, since: datetime) -> int:
+    """Attempts that may have put a DM in someone's inbox, confirmed or not."""
     return (
         await db.execute(
             select(func.count())
             .select_from(_Row)
             .where(
                 _Row.org_id == org_id,
-                _Row.status == ReplyStatus.SENT,
-                _Row.sent_at > since,
+                _Row.last_attempt_at > since,
+                _gives_a_dm(),
             )
         )
     ).scalar_one()

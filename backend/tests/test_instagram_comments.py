@@ -572,7 +572,6 @@ async def test_send_outcome_unknown_is_failed_and_never_retried(
         GraphError(2, "Service temporarily unavailable"),
         GraphError(1, "An unknown error occurred"),
         GraphError(502, "Bad Gateway"),
-        GraphError(100, "Invalid parameter"),
     ],
 )
 async def test_ambiguous_send_error_is_terminal(
@@ -601,7 +600,8 @@ async def test_not_sent_retries_then_fails_at_three(limpio: None, avisos: _Aviso
     api.errors["c1"] = NotSent(0, "connect failed: nope")
 
     for minute in range(3):
-        await _tic(api, NOW + timedelta(minutes=minute))
+        result = await _tic(api, NOW + timedelta(minutes=minute))
+        assert result.stopped == "network"
         fila = (await _filas())["c1"]
         assert fila.attempts == minute + 1
         assert fila.reason is None
@@ -1035,3 +1035,188 @@ async def test_config_alert_repeats_for_a_new_key_and_daily_for_the_same(
     estado = await _leer_estado()
     assert estado is not None and (estado.config_alert_key or "").startswith("fair_housing:")
     assert estado.failures_alerted_at is None
+
+
+@pytest.mark.asyncio
+async def test_failure_streak_stops_the_tick_and_leaves_the_rest_pending(
+    limpio: None, avisos: _Avisos
+) -> None:
+    """A Meta outage must not walk the whole queue: ambiguous sends may have delivered."""
+    await _estado()
+    comments = [
+        _comment(f"c{n}", user=f"u{n}", at=NOW - timedelta(minutes=50 - n)) for n in range(5)
+    ]
+    api = _FakeApi([_media()], {"m1": comments})
+    api.fail_all = GraphError(2, "Service temporarily unavailable")
+
+    result = await _tic(api)
+
+    assert result.stopped == "failure_streak"
+    assert api.attempted == ["c0", "c1", "c2"]
+    filas = await _filas()
+    for left in ("c3", "c4"):
+        assert (filas[left].status, filas[left].reason) == (ReplyStatus.PENDING, None)
+        assert filas[left].attempts == 0
+    assert result.pending == 2
+    assert len(avisos.con("fallos")) == 1
+
+
+@pytest.mark.asyncio
+async def test_comment_gone_counts_toward_the_streak(limpio: None, avisos: _Avisos) -> None:
+    await _estado()
+    comments = [
+        _comment(f"c{n}", user=f"u{n}", at=NOW - timedelta(minutes=50 - n)) for n in range(4)
+    ]
+    api = _FakeApi([_media()], {"m1": comments})
+    api.fail_all = CommentGone(100, "Invalid parameter")
+
+    result = await _tic(api)
+
+    assert result.stopped == "failure_streak"
+    assert api.attempted == ["c0", "c1", "c2"]
+    assert (await _filas())["c3"].status is ReplyStatus.PENDING
+
+
+@pytest.mark.asyncio
+async def test_not_sent_stops_the_tick_after_one_attempt(limpio: None, avisos: _Avisos) -> None:
+    """One network drop must not burn an attempt on every pending row."""
+    await _estado()
+    api = _FakeApi(
+        [_media()],
+        {
+            "m1": [
+                _comment("c1", user="u1", at=NOW - timedelta(minutes=30)),
+                _comment("c2", user="u2", at=NOW - timedelta(minutes=20)),
+            ]
+        },
+    )
+    api.fail_all = NotSent(0, "connect failed: nope")
+
+    result = await _tic(api)
+
+    assert result.stopped == "network"
+    assert api.attempted == ["c1"]
+    filas = await _filas()
+    assert (filas["c1"].status, filas["c1"].attempts) == (ReplyStatus.PENDING, 1)
+    assert (filas["c2"].status, filas["c2"].attempts) == (ReplyStatus.PENDING, 0)
+
+
+@pytest.mark.asyncio
+async def test_cap_counts_attempts_whose_outcome_is_unknown(
+    limpio: None, avisos: _Avisos, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "IG_COMMENT_DM_MAX_PER_HOUR", 2, raising=False)
+    await _estado()
+    api = _FakeApi(
+        [_media()],
+        {
+            "m1": [
+                _comment("c1", user="u1", at=NOW - timedelta(minutes=30)),
+                _comment("c2", user="u2", at=NOW - timedelta(minutes=20)),
+                _comment("c3", user="u3", at=NOW - timedelta(minutes=10)),
+            ]
+        },
+    )
+    api.errors["c1"] = SendOutcomeUnknown(0, "send outcome unknown: ReadTimeout()")
+
+    result = await _tic(api)
+
+    assert api.attempted == ["c1", "c2"]
+    assert result.stopped == "cap"
+    filas = await _filas()
+    assert filas["c1"].last_attempt_at == NOW
+    assert filas["c3"].status is ReplyStatus.PENDING
+    assert len(avisos.con("freno")) == 1
+
+
+@pytest.mark.asyncio
+async def test_claim_is_compare_and_set(limpio: None, avisos: _Avisos) -> None:
+    """A row another tick has already claimed is left to that tick."""
+    await _estado()
+    api = _FakeApi(
+        [_media()],
+        {
+            "m1": [
+                _comment("c1", user="u1", at=NOW - timedelta(minutes=30)),
+                _comment("c2", user="u2", at=NOW - timedelta(minutes=20)),
+            ]
+        },
+    )
+
+    async def otro_tic(comment_id: str) -> None:
+        if comment_id == "c1":
+            async with get_bypass_session_factory()() as db:
+                await db.execute(
+                    text(
+                        "UPDATE instagram_comment_replies SET reason='sending' "
+                        "WHERE comment_id='c2'"
+                    )
+                )
+                await db.commit()
+
+    api.before_send = otro_tic
+
+    await _tic(api)
+
+    assert api.attempted == ["c1"]
+    fila = (await _filas())["c2"]
+    assert (fila.status, fila.reason, fila.last_attempt_at) == (
+        ReplyStatus.PENDING,
+        "sending",
+        None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_comment_exactly_at_since_is_answered(limpio: None, avisos: _Avisos) -> None:
+    """Pinned: `commented_at >= since_at` counts. The switch was on at that instant."""
+    await _estado(since=NOW - timedelta(hours=1))
+    api = _FakeApi(
+        [_media()],
+        {
+            "m1": [
+                _comment("at", user="u1", at=NOW - timedelta(hours=1)),
+                _comment(
+                    "before", user="u2", at=NOW - timedelta(hours=1, microseconds=1)
+                ),
+            ]
+        },
+    )
+
+    await _tic(api)
+
+    assert [c for c, _ in api.sent] == ["at"]
+    assert (await _filas())["before"].reason == "before_since"
+
+
+@pytest.mark.asyncio
+async def test_db_failure_after_an_accepted_send_is_never_resent(
+    limpio: None, avisos: _Avisos, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The crash window, end to end: the claim is on disk, the result is not."""
+    await _estado()
+    api = _FakeApi([_media()], {"m1": [_comment("c1")]})
+    real_update = instagram_comments._update_row
+    broken = {"left": 1}
+
+    async def flaky(db, row_id, **values):
+        if values.get("status") is ReplyStatus.SENT and broken["left"]:
+            broken["left"] -= 1
+            raise RuntimeError("database went away")
+        return await real_update(db, row_id, **values)
+
+    monkeypatch.setattr(instagram_comments, "_update_row", flaky)
+
+    with pytest.raises(RuntimeError, match="database went away"):
+        await _tic(api)
+
+    fila = (await _filas())["c1"]
+    assert (fila.status, fila.reason) == (ReplyStatus.PENDING, "sending")
+    assert api.attempted == ["c1"]
+
+    result = await _tic(api, NOW + timedelta(minutes=1))
+
+    fila = (await _filas())["c1"]
+    assert (fila.status, fila.reason) == (ReplyStatus.FAILED, "outcome_unknown")
+    assert api.attempted == ["c1"], "a DM that Instagram accepted was sent again"
+    assert result.failed == 1
