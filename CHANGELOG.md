@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.144.0] — 2026-12-12
+
+- Instagram: comment "HOME" on a post, get the valuation link by DM. Every minute (`IG_COMMENT_POLL_SECONDS`) the worker reads new comments on @denverhomestory posts from the last 7 days whose caption says «Comment HOME»; whoever writes HOME gets one private DM linking to the valuation page with UTMs. Limits: 60 per hour (`IG_COMMENT_DM_MAX_PER_HOUR`), one per person per post, no backlog from before activation, and it stops on a failure streak. Ticks are serialized per organization with a Postgres advisory lock. Off by default (`IG_COMMENT_DM_ENABLED=false`); it refuses to start if enabled without `IG_ACCESS_TOKEN` or `IG_USER_ID`.
+
 ## [0.143.60] — 2026-11-05
 
 - Landing home: the opening of the film now carries the two ways out, "What's your home worth?" (`hero-open-value`, to the valuation form, attribution kept, `landing_variant=home-hero` when the URL has none) and the phone (`hero-open-call`), plus a dark scrim that fades with the caption so the text reads over the lit room, and the scroll hint on phones. Before, the only buttons sat at 79 % of four screens of scroll. Measured over 30 days: 40 of 89 human sessions landed on the home page.

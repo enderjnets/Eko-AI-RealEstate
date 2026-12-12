@@ -1,4 +1,4 @@
-export const CURRENT_VERSION = "0.143.60";
+export const CURRENT_VERSION = "0.144.0";
 
 /** A string available in both UI languages. Rendered per the active language. */
 export interface LocalizedText {
@@ -14,6 +14,20 @@ export interface VersionEntry {
 }
 
 export const CHANGELOG: VersionEntry[] = [
+  {
+    version: "0.144.0",
+    date: "2026-12-12",
+    title: {
+      en: "Comment HOME, get the valuation link by DM",
+      es: "Comenta HOME y recibe el enlace de valoración por DM",
+    },
+    changes: [
+      {
+        en: "Every minute the system reads new comments on @denverhomestory posts from the last 7 days whose caption says \"Comment HOME\". Whoever writes HOME gets one private message with the link to the valuation page. Limits: 60 per hour, one per person per post, no backlog from before activation, and it stops on a failure streak. Off by default.",
+        es: "Cada minuto el sistema lee los comentarios nuevos en las publicaciones de @denverhomestory de los últimos 7 días cuyo texto dice «Comment HOME». Quien escribe HOME recibe un único mensaje privado con el enlace a la página de valoración. Límites: 60 por hora, uno por persona y publicación, sin atrasos anteriores a la activación, y se detiene ante una racha de fallos. Apagado por defecto.",
+      },
+    ],
+  },
   {
     version: "0.143.60",
     date: "2026-11-05",
