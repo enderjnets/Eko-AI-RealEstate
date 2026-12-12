@@ -676,7 +676,7 @@ _IG_WARN_STOPS = frozenset(
     {"token_dead", "fair_housing", "bad_template", "messaging_disabled",
      "failure_streak", "network"}
 )
-_ig_last_stopped: str | None = None
+_ig_last_stopped: dict[int, str | None] = {}
 #: Base of the per-org advisory lock key: first 8 bytes of sha256 of this name.
 _IG_LOCK_NAME = "instagram_comment_dm"
 
@@ -690,16 +690,15 @@ def _ig_lock_key(org_id: int) -> int:
     return key - (1 << 64) if key >= (1 << 63) else key
 
 
-def _log_instagram_tick(result: TickResult) -> None:
-    global _ig_last_stopped
+def _log_instagram_tick(org_id: int, result: TickResult) -> None:
     if result.sent > 0 or result.failed > 0:
         logger.info(
             "Instagram comment DM tick: seen=%d sent=%d skipped=%d failed=%d pending=%d",
             result.seen, result.sent, result.skipped, result.failed, result.pending,
         )
-    if result.stopped in _IG_WARN_STOPS and result.stopped != _ig_last_stopped:
+    if result.stopped in _IG_WARN_STOPS and result.stopped != _ig_last_stopped.get(org_id):
         logger.warning("Instagram comment DM worker stopped this tick: %s", result.stopped)
-    _ig_last_stopped = result.stopped
+    _ig_last_stopped[org_id] = result.stopped
 
 
 async def instagram_tick_for_org(db: Any) -> None:
@@ -728,9 +727,23 @@ async def instagram_tick_for_org(db: Any) -> None:
             logger.info("Instagram comment DM tick skipped for org %s: previous tick still running", org_id)
             return
         try:
-            _log_instagram_tick(await poll_and_reply(db))
+            _log_instagram_tick(org_id, await poll_and_reply(db))
         finally:
-            await lock_conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": key})
+            try:
+                released = (
+                    await lock_conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": key})
+                ).scalar()
+            except BaseException:
+                # The pool does not release advisory locks on reset. Invalidating
+                # closes the backend, and Postgres drops the lock with it.
+                logger.warning(
+                    "Instagram tick lock for org %s: unlock failed, dropping the connection",
+                    org_id,
+                )
+                await lock_conn.invalidate()
+                raise
+            if not released:
+                logger.warning("Instagram tick lock for org %s was not held at unlock", org_id)
 
 
 async def _instagram_comments_loop() -> None:
