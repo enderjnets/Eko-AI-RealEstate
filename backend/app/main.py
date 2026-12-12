@@ -38,6 +38,7 @@ from app.api.v1.webhooks import voice as voice_webhook
 from app.api.v1.webhooks import whatsapp as whatsapp_webhook
 from app.config import Settings, get_settings
 from app.logging_redact import install as install_log_redaction
+from app.services.instagram_comments import TickResult, poll_and_reply
 
 settings = get_settings()
 
@@ -445,6 +446,7 @@ _enrichment_task: asyncio.Task | None = None
 _content_studio_task: asyncio.Task | None = None
 _content_render_task: asyncio.Task | None = None
 _content_publish_task: asyncio.Task | None = None
+_instagram_task: asyncio.Task | None = None
 _content_window_task: asyncio.Task | None = None
 _content_metrics_task: asyncio.Task | None = None
 _buffer_metrics_task: asyncio.Task | None = None
@@ -667,6 +669,119 @@ async def _content_publish_loop() -> None:
             raise
         except Exception as exc:  # noqa: BLE001
             logger.error("Content publish tick failed: %s", exc)
+
+
+#: Normal outcomes of a tick that deserve a WARNING, once per change of value.
+_IG_WARN_STOPS = frozenset(
+    {"token_dead", "fair_housing", "bad_template", "no_brokerage", "messaging_disabled",
+     "failure_streak", "network", "read_failed", "rate_limited"}
+)
+_ig_last_stopped: dict[int, str | None] = {}
+#: Base of the per-org advisory lock key: first 8 bytes of sha256 of this name.
+_IG_LOCK_NAME = "instagram_comment_dm"
+
+
+def _ig_lock_key(org_id: int) -> int:
+    """Fixed int64 per org: sha256(name)[:8] as signed int64, plus org id, wrapped."""
+    import hashlib
+
+    base = int.from_bytes(hashlib.sha256(_IG_LOCK_NAME.encode()).digest()[:8], "big")
+    key = (base + org_id) % (1 << 64)
+    return key - (1 << 64) if key >= (1 << 63) else key
+
+
+def _log_instagram_tick(org_id: int, result: TickResult) -> None:
+    if result.sent > 0 or result.failed > 0:
+        logger.info(
+            "Instagram comment DM tick: seen=%d sent=%d skipped=%d failed=%d pending=%d",
+            result.seen, result.sent, result.skipped, result.failed, result.pending,
+        )
+    if result.stopped in _IG_WARN_STOPS and result.stopped != _ig_last_stopped.get(org_id):
+        logger.warning("Instagram comment DM worker stopped this tick: %s", result.stopped)
+    _ig_last_stopped[org_id] = result.stopped
+
+
+async def instagram_tick_for_org(db: Any) -> None:
+    """One org's tick, serialized by a session-level Postgres advisory lock.
+
+    The lock lives on its own autocommit connection, not on `db`: an AsyncSession
+    hands its connection back to the pool at every commit, and `poll_and_reply`
+    commits several times, so a lock taken through `db` would leak or be unlocked
+    from a different connection. A second tick for the same org skips.
+    """
+    from sqlalchemy import text
+
+    from app.db.base import get_engine
+    from app.services.tenant_context import get_org_id
+
+    org_id = get_org_id()
+    if org_id is None:
+        return
+    key = _ig_lock_key(org_id)
+    async with get_engine().connect() as lock_conn:
+        await lock_conn.execution_options(isolation_level="AUTOCOMMIT")
+        got = (
+            await lock_conn.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": key})
+        ).scalar()
+        if not got:
+            logger.info("Instagram comment DM tick skipped for org %s: previous tick still running", org_id)
+            return
+        try:
+            _log_instagram_tick(org_id, await poll_and_reply(db))
+        finally:
+            try:
+                released = (
+                    await lock_conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": key})
+                ).scalar()
+            except BaseException:
+                # The pool does not release advisory locks on reset. Invalidating
+                # closes the backend, and Postgres drops the lock with it.
+                logger.warning(
+                    "Instagram tick lock for org %s: unlock failed, dropping the connection",
+                    org_id,
+                )
+                await lock_conn.invalidate()
+                raise
+            if not released:
+                logger.warning("Instagram tick lock for org %s was not held at unlock", org_id)
+
+
+async def _instagram_comments_loop() -> None:
+    """Background worker: comment "HOME" on our posts gets one DM.
+
+    Every outcome of `poll_and_reply` is normal, including its `stopped`
+    reasons; only an exception here is an error, and it costs one tick.
+    """
+    from app.services.tenant_context import run_for_every_org
+
+    interval = max(30, settings.IG_COMMENT_POLL_SECONDS)
+    for wait in _waits(interval):
+        try:
+            await asyncio.sleep(wait)
+            await run_for_every_org(instagram_tick_for_org)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Instagram comment DM tick failed: %s", exc)
+
+
+def start_instagram_worker() -> asyncio.Task | None:
+    """Start the loop, or say why not. Never starts it half-configured."""
+    if not settings.IG_COMMENT_DM_ENABLED:
+        return None
+    if not settings.IG_ACCESS_TOKEN or not settings.IG_USER_ID:
+        logger.error(
+            "IG_COMMENT_DM_ENABLED is on but IG_ACCESS_TOKEN or IG_USER_ID is empty: "
+            "the Instagram comment DM worker is NOT started"
+        )
+        return None
+    task = asyncio.create_task(_instagram_comments_loop())
+    logger.info(
+        "Instagram comment DM worker started (every %ds, cap %d/h)",
+        max(30, settings.IG_COMMENT_POLL_SECONDS),
+        settings.IG_COMMENT_DM_MAX_PER_HOUR,
+    )
+    return task
 
 
 async def _content_window_loop() -> None:
@@ -1438,6 +1553,9 @@ async def _startup() -> None:
             settings.CONTENT_STUDIO_INTERVAL_SECONDS,
             settings.CONTENT_MAX_DRAFTS_PER_DAY,
         )
+    global _instagram_task
+    _instagram_task = start_instagram_worker()
+
     if settings.CONTENT_RENDER_ENABLED:
         global _content_render_task
         _content_render_task = asyncio.create_task(_content_render_loop())
@@ -1524,7 +1642,7 @@ async def _startup() -> None:
 
 @app.on_event("shutdown")
 async def _shutdown() -> None:
-    for task in (_followups_task, _enrichment_task, _delivery_retry_task, _listings_sync_task, _content_studio_task, _content_render_task, _content_publish_task, _content_window_task, _content_metrics_task, _buffer_metrics_task, _llm_monitor_task):
+    for task in (_followups_task, _enrichment_task, _delivery_retry_task, _listings_sync_task, _content_studio_task, _content_render_task, _content_publish_task, _instagram_task, _content_window_task, _content_metrics_task, _buffer_metrics_task, _llm_monitor_task):
         if task is not None:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):

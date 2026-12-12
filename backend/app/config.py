@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     # Reported by / and /api/v1/health and printed at startup. Kept in step
     # with frontend/lib/version.ts: it was left at 0.0.1 for eleven releases,
     # so the API could not tell an operator which build was live.
-    APP_VERSION: str = "0.143.60"
+    APP_VERSION: str = "0.144.0"
     APP_ENV: str = "development"
     DEBUG: bool = True
     LOG_LEVEL: str = "INFO"
@@ -417,6 +417,24 @@ class Settings(BaseSettings):
     # months of dates while the human approval queue is still waiting.
     CONTENT_EDITORIAL_BACKLOG: int = 7
     CONTENT_STUDIO_INTERVAL_SECONDS: int = 3600
+
+    # ─── Instagram: comment "HOME" -> DM with the valuation link ────────
+    # Off by default: it sends messages to people in the owner's name.
+    IG_COMMENT_DM_ENABLED: bool = False
+    IG_COMMENT_POLL_SECONDS: int = 60
+    IG_ACCESS_TOKEN: str = ""
+    IG_USER_ID: str = ""
+    IG_GRAPH_VERSION: str = "v27.0"
+    IG_COMMENT_DM_URL: str = "https://www.denverhomestory.com/?intent=value#consult"
+    IG_COMMENT_DM_TEXT: str = (
+        "Thanks for commenting! 🏰 Curious what your Denver home is worth today? "
+        "Start here, it's free: {link}\n\n"
+        "Engel & Voelkers · Each office independently owned and operated"
+    )
+    IG_COMMENT_DM_MAX_PER_HOUR: int = 60
+    IG_CTA_PHRASE: str = "comment home"
+    IG_MEDIA_LOOKBACK: int = 15
+    IG_REPLY_WINDOW_DAYS: int = 7
     # The render worker (lane A: uploaded clips -> vertical + burned brokerage
     # line). Separate switch from generation: an agency can film clips without
     # ever turning the writer on.
@@ -684,6 +702,16 @@ class Settings(BaseSettings):
 
     # ─── CORS ───────────────────────────────────────────────────────────
     CORS_ORIGINS: str = "http://localhost:3000,http://localhost:3004"
+
+    @field_validator("IG_COMMENT_DM_URL", "IG_COMMENT_DM_TEXT", "IG_CTA_PHRASE")
+    @classmethod
+    def _blank_means_default(cls, v: str, info) -> str:
+        # An empty variable in `.env` / compose would otherwise replace the
+        # default with "" and send blank DMs, a link-less message, or a CTA
+        # phrase that every caption contains.
+        if v.strip():
+            return v
+        return cls.model_fields[info.field_name].default
 
     @field_validator("CONTENT_GENERATED_PLATFORMS")
     @classmethod

@@ -112,6 +112,19 @@ HANDLED = {
     # it is already more than `_SYSTEM` should be asked to carry. Losing the
     # tail of a long one beats losing the lesson.
     "content_lessons": (MODEL_TRIM, "category/text are in the clip list"),
+    # Ids and the username come from the Instagram Graph API, never typed by a
+    # stranger into our own forms: ids are numeric (about 17-20 digits against
+    # 64) and Instagram caps a username at 30 against 100. `reason` is one of
+    # the orchestrator's literals (the longest is 15); `message_id` is Meta's
+    # reply, clipped to 128 by the worker before it is written.
+    "instagram_comment_replies": (OURS, "Graph API ids and a 30-char username; reasons are literals"),
+    # Two bounded columns, both computed here: `token_fingerprint` is the first
+    # 12 hex chars of a sha256, and `config_alert_key` is a literal prefix plus
+    # that same 12-char fingerprint.
+    "instagram_dm_state": (
+        OURS,
+        "token_fingerprint and config_alert_key are short strings we compute",
+    ),
 }
 
 def _models_with_bounded_text() -> list[type]:
@@ -406,6 +419,12 @@ class TestEveryUniqueStringKeyHasBeenThoughtAbout:
         # a truncated one would not collide — it would quietly stop opening the
         # page it names, for a person who could not possibly say why.
         ("listing_requests", "token"): "our own secrets.token_urlsafe(32) — 43 chars into 64",
+        # Graph API ids, stored whole: a truncated id would name another comment
+        # or person, and one that does not fit must fail loudly rather than
+        # collide. They are 17-20 digits against a column of 64.
+        ("instagram_comment_replies", "comment_id"): "Graph API id, numeric; stored whole",
+        ("instagram_comment_replies", "media_id"): "Graph API id, numeric; stored whole",
+        ("instagram_comment_replies", "ig_user_id"): "Graph API id, numeric; stored whole",
         ("organizations", "slug"): "admin-entered config",
         ("accounts", "email"): "self-registration; stripped and lowercased at the schema, bounded there",
         ("allowed_users", "email"): "admin-entered, must not be silently altered",
