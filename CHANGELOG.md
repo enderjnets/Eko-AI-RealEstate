@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.146.0] — 2026-12-26
+
+- Valuation form: an address in Denver can be answered at once with an email of 2–3 similar recent sales, from the City and County of Denver's open data. No price opinion. A home outside Denver, or without enough similar sales, gets a short email with no figures. Off by default: `SOLD_REPORT_ORG_ID=0`; the names in the email come from `SOLD_REPORT_AGENTS`.
+- Lead notices: with the report on, the agency hears about that lead when the homeowner answers, with the answer and the sales sent. The operator hears of every report sent, and of a plain "no thanks", which gets no automatic reply.
+
 ## [0.145.0] — 2026-12-25
 
 - Valuation form: what you want comes first, then the address, then the email. "Valuing" now requires the address and the email only; first name, last name and phone are optional on `/`, `/fall` and `/calculator`. Before, the name was required and the address was labelled optional.

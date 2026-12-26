@@ -488,6 +488,11 @@ def test_every_outbound_primitive_is_on_the_list_the_sweep_checks() -> None:
     # each with the reason it does not need the opt-out gate. Qualified, so a
     # same-named function in a new module is not silently covered.
     OUTBOUND_NOT_MESSAGING = {
+        "app/services/sold_report.py::_registry":
+            "queries Denver's public property registry; POST only because the"
+            " list of parcels outgrows a URL. What leaves is a street number, a"
+            " neighbourhood and parcel ids. The email that carries the result"
+            " goes through `send_email` and is NOT covered here",
         "app/api/v1/public.py::_turnstile_ok":
             "POSTs a captcha token to Cloudflare; no lead is addressed",
         "app/services/calendar_cal.py::create_booking":

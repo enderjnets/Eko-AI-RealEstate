@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     # Reported by / and /api/v1/health and printed at startup. Kept in step
     # with frontend/lib/version.ts: it was left at 0.0.1 for eleven releases,
     # so the API could not tell an operator which build was live.
-    APP_VERSION: str = "0.145.0"
+    APP_VERSION: str = "0.146.0"
     APP_ENV: str = "development"
     DEBUG: bool = True
     LOG_LEVEL: str = "INFO"
@@ -184,6 +184,12 @@ class Settings(BaseSettings):
     # owner pointed `booking_contact_email` at himself during the Fase 4
     # rehearsal, and that will happen again; one mail, not two.
     OWNER_NOTICE_EMAIL: str = ""
+
+    # The organization whose website form answers an owner's address with the
+    # recorded sales around it (`services/sold_report.py`). Zero is off.
+    SOLD_REPORT_ORG_ID: int = 0
+    # Who the report offers to put them in touch with, as printed.
+    SOLD_REPORT_AGENTS: str = ""
 
     # ─── Calendar (Phase 5) ─────────────────────────────────────────────
     # When SIMULATED=true (dev default), list_slots returns generated weekday

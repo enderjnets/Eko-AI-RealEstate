@@ -269,6 +269,7 @@ async def send_new_lead_notice(
     conversation_id: int | None = None,
     call: dict | None = None,
     request_id: int | None = None,
+    report: str | None = None,
 ) -> None:
     """Email the agency about a lead that just arrived. Never raises.
 
@@ -299,6 +300,7 @@ async def send_new_lead_notice(
             conversation_id=conversation_id,
             call=call,
             request_id=request_id,
+            report=report,
         )
     except Exception as exc:  # noqa: BLE001 — the lead is already captured
         log.error("Lead %d: new-lead notice failed: %s", lead_id, exc)
@@ -318,6 +320,10 @@ async def send_new_lead_notice(
 # `public.py` kill switch again, this time aimed at the one event worth
 # interrupting her day for.
 _STRANGER_ORIGINS = frozenset({"message", "qualified", "options"})
+
+
+# The sold-homes report going out, and an owner answering it with a plain no.
+_OPERATOR_ORIGINS = frozenset({"report", "report_no"})
 
 
 async def _notices_in_24h(db: AsyncSession) -> int:
@@ -357,6 +363,7 @@ async def _send_and_record(
     conversation_id: int | None = None,
     call: dict | None = None,
     request_id: int | None = None,
+    report: str | None = None,
 ) -> None:
     from app.db.base import get_session_factory
     from app.models import AgentSettings, Lead
@@ -422,6 +429,13 @@ async def _send_and_record(
                 )
                 return
             capped = spent == cap
+        # Nothing for the agency to do yet, so only the operator hears it. With
+        # no operator configured it goes to the agency: a lead nobody was told
+        # about is worse than an early notice.
+        agency_to = to
+        operator_only = origin in _OPERATOR_ORIGINS and owner is not None
+        if operator_only:
+            to = None
         if owner and to and owner.casefold() == to.casefold():
             # The same person twice. Reachable and not hypothetical: the owner
             # pointed `booking_contact_email` at himself for the Fase 4
@@ -436,7 +450,7 @@ async def _send_and_record(
                 lead_id,
             )
             return
-        if not to:
+        if not to and not operator_only:
             # The net doing its job. Worth its own line, because the agency
             # silently not being told is the failure this module exists to
             # prevent and it must not be hidden by the copy that succeeded.
@@ -707,6 +721,42 @@ async def _send_and_record(
                 + _line("They wrote", (inbound.content if inbound else None))
                 + _line("Calculator", _calculator_line(lead))
             )
+        elif origin == "report":
+            subject = f"Sold-homes report — {who}"
+            body = (
+                "An owner left the address of their home. This is what the "
+                "system answered; Natalia and Robbie are told when they "
+                "reply.\n\n"
+                + _line("Name", lead.name)
+                + _line("Phone", phone)
+                + _line("Email", email)
+                + _line("Message", (inbound.content if inbound else None))
+                + _line("Report", report)
+                + _line("Came from", attribution)
+            )
+        elif origin == "report_no":
+            subject = f"Not interested — {who}"
+            body = (
+                "They answered the sold-homes report with a no. The agency was "
+                "not told.\n\n"
+                + _line("Name", lead.name)
+                + _line("Email", email)
+                + _line("They wrote", (inbound.content if inbound else None))
+                + _line("Report", report)
+            )
+        elif origin == "report_reply":
+            subject = f"A homeowner answered — {who}"
+            body = (
+                "They asked what homes like theirs sold for, got the public "
+                "sales by email, and have just written back.\n\n"
+                + _line("Name", lead.name)
+                + _line("Phone", phone)
+                + _line("Email", email)
+                + _line("They wrote", (inbound.content if inbound else None))
+                + _line("What we sent", report)
+                + _line("Came from", attribution)
+                + "\nThe whole conversation is in the panel.\n"
+            )
         elif origin == "qualified":
             # The handoff. Sent once per lead, the moment Clara has an intent, a
             # zone and a figure — not on a score threshold, which a chatty
@@ -830,7 +880,14 @@ async def _send_and_record(
         # send somebody chasing an outage that did not happen; recording SENT
         # when neither arrived is the lie this whole module exists to prevent.
         delivered = bool(external_id) or telegram_ok or owner_ok
-        if not to:
+        if operator_only and not delivered and agency_to:
+            external_id, failure = await _notify_agency_by_email(
+                agency_to, subject, body, lead.id
+            )
+            delivered = bool(external_id)
+        elif operator_only:
+            failure = None if delivered else "the operator could not be reached"
+        elif not to:
             # FIRST, ahead of the transport branches below. Telegram goes to the
             # OPERATOR's chat, never to the agency, so it succeeds in exactly
             # this case and used to overwrite the reason with "telegram carried

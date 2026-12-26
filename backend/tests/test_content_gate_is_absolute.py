@@ -438,6 +438,11 @@ def test_every_wire_touching_function_is_declared_or_exempt() -> None:
     # Qualified path::function, so a same-named function elsewhere is not
     # silently covered.
     WIRE_NOT_PUBLISHING = {
+        "app/services/sold_report.py::_registry":
+            "queries Denver's public property registry; POST only because the"
+            " list of parcels outgrows a URL. What leaves is a street number, a"
+            " neighbourhood and parcel ids. The email that carries the result"
+            " goes through `send_email` and is NOT covered here",
         "app/api/v1/public.py::_turnstile_ok":
             "POSTs a captcha token to Cloudflare; no content leaves",
         "app/services/calendar_cal.py::create_booking":

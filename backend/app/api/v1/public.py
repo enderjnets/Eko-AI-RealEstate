@@ -68,6 +68,7 @@ from app.services.landing_analytics import (
 )
 from app.services.lead_notify import send_new_lead_notice
 from app.services.media_public import parse_range, read_range, resolve_public_media
+from app.services.sold_report import send_sold_report
 from app.services.tenant_context import set_org_id
 from app.services.tenant_resolver import WebhookOrgUnresolved, webhook_org_or_refuse
 
@@ -670,6 +671,18 @@ async def capture(
     # never the capture. Duplicates are already filtered — a double-submit
     # returns status "duplicate" above and must not email the agency twice.
     if captured.get("status") == "ok":
+        # An owner who left the address of their home gets the recorded sales
+        # around it. The agency is not interrupted yet: it hears about them when
+        # they answer. None means this form is not that case.
+        report = await send_sold_report(captured["lead_id"], message=body.message)
+        if report is not None:
+            await send_new_lead_notice(
+                captured["lead_id"],
+                captured.get("message_id"),
+                origin="report",
+                report=report,
+            )
+            return {"ok": True}
         await send_new_lead_notice(captured["lead_id"], captured.get("message_id"))
         # And the visitor gets their own numbers back, when they left any. Inside
         # the same `"ok"` branch on purpose: a duplicate submission must not

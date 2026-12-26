@@ -1698,6 +1698,43 @@ async def _open_options_request(
     return True
 
 
+async def _report_answered(
+    lead: Lead, conv: Conversation, inbound: Message, parsed: ParsedMessage, db: AsyncSession
+) -> str | None:
+    """Notify the first answer to the sold-homes report. Returns which notice.
+
+    A plain "no thanks" goes to the operator only and does not spend the notice:
+    if they write again with something to say, the agency still hears it.
+    """
+    sent = (lead.meta or {}).get("sold_report")
+    if (
+        not isinstance(sent, dict)
+        or sent.get("answered_at")
+        or parsed.extra.get("origin") == FORM_ORIGIN
+    ):
+        return None
+    from app.services.lead_notify import send_new_lead_notice  # noqa: PLC0415
+    from app.services.sold_report import is_plain_no  # noqa: PLC0415
+
+    no = is_plain_no(parsed.content)
+    if not no:
+        lead.meta = {
+            **(lead.meta or {}),
+            "sold_report": {**sent, "answered_at": datetime.now(UTC).isoformat()},
+        }
+    origin = "report_no" if no else "report_reply"
+    # The notice reads this message from its own session.
+    await db.commit()
+    await send_new_lead_notice(
+        lead.id,
+        inbound.id,
+        origin=origin,
+        conversation_id=conv.id,
+        report=sent.get("summary"),
+    )
+    return origin
+
+
 async def _mark_handoff_told(lead_id: int) -> None:
     """Record that somebody at the agency has now been told about this lead.
 
@@ -2058,6 +2095,14 @@ async def handle_inbound_message(parsed: ParsedMessage, db: AsyncSession) -> dic
         return await _hold_and_hand_over(lead, conv, inbound, parsed, db)
     last_allowed = answered == MAX_AUTOMATED_REPLIES - 1
 
+    # ── 5c. An owner answering the sold-homes report ───────────────────
+    # Told before the model runs: this is the first moment the agency hears of
+    # this person, and it may not depend on a provider being awake.
+    told_report = await _report_answered(lead, conv, inbound, parsed, db)
+    if told_report == "report_no":
+        # Nothing to add to a no, and Clara's closing line would promise a call.
+        return {"status": "report_declined", "lead_id": lead.id, "inbound_id": inbound.id}
+
     # ── 6. Build history for LLM ───────────────────────────────────────
     hist_row = await db.execute(
         select(Message)
@@ -2243,6 +2288,13 @@ async def handle_inbound_message(parsed: ParsedMessage, db: AsyncSession) -> dic
             return True
         return await _open_options_request(
             lead.id, message_id=inbound.id, conversation_id=conv.id
+        )
+
+    if (lead.meta or {}).get("sold_report"):
+        system_prompt += (
+            "\n\nEsta persona es dueña de una casa y recibió por correo ventas "
+            "públicas de casas parecidas. Agradece lo que cuente. NUNCA digas ni "
+            "insinúes cuánto vale su casa, ni que una reforma sube su precio."
         )
 
     if wants_listings:
@@ -2614,7 +2666,7 @@ async def handle_inbound_message(parsed: ParsedMessage, db: AsyncSession) -> dic
     if wants_listings:
         told_options = await _options_notice()
 
-    if told_options:
+    if told_options or told_report:
         pass
     elif last_allowed:
         # The turn Clara hands over. It goes here and not beside the options

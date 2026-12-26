@@ -1,4 +1,4 @@
-export const CURRENT_VERSION = "0.145.0";
+export const CURRENT_VERSION = "0.146.0";
 
 /** A string available in both UI languages. Rendered per the active language. */
 export interface LocalizedText {
@@ -14,6 +14,24 @@ export interface VersionEntry {
 }
 
 export const CHANGELOG: VersionEntry[] = [
+  {
+    version: "0.146.0",
+    date: "2026-12-26",
+    title: {
+      en: "Recent sales by email",
+      es: "Ventas recientes por correo",
+    },
+    changes: [
+      {
+        en: "Homeowners who send their Denver address in the valuation form can get an email with two or three similar homes that sold nearby, from public records. It gives no price opinion. It is off until you turn it on.",
+        es: "Quien manda la dirección de su casa de Denver en el formulario de valoración puede recibir un correo con dos o tres casas parecidas vendidas cerca, sacadas de los registros públicos. No da ninguna opinión de precio. Está apagado hasta que lo actives.",
+      },
+      {
+        en: "You are told when the homeowner answers that email, with their answer and the sales they were sent.",
+        es: "Te avisamos cuando el dueño contesta a ese correo, con su respuesta y las ventas que recibió.",
+      },
+    ],
+  },
   {
     version: "0.145.0",
     date: "2026-12-25",

@@ -119,6 +119,9 @@ services:
       # The operator's own copy of every new-lead notice. Not in any UI, so the
       # agency cannot remove it by editing Settings. Empty = no copy.
       OWNER_NOTICE_EMAIL: ${OWNER_NOTICE_EMAIL:-}
+      # Automatic sold-homes report for owners who leave an address. 0 = off.
+      SOLD_REPORT_ORG_ID: ${SOLD_REPORT_ORG_ID:-0}
+      SOLD_REPORT_AGENTS: ${SOLD_REPORT_AGENTS:-}
       # SMS (Phase 9 — Twilio) — SIMULATED by default; set TWILIO_* for real SMS.
       SMS_SIMULATED: ${SMS_SIMULATED:-true}
       CAPTURE_REQUIRE_EMAIL: ${CAPTURE_REQUIRE_EMAIL:-true}
