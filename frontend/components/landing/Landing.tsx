@@ -892,13 +892,20 @@ function LandingFooter() {
               {t("landing.nav.journal")}
             </a>
           )}
+          <a
+            href="/privacy"
+            hrefLang="en"
+            className="inline-flex min-h-[44px] items-center whitespace-nowrap text-[11px] tracking-[0.04em] text-ln-muted underline underline-offset-4 hover:text-ln-gold"
+          >
+            {t("landing.footer.privacy")}
+          </a>
         </nav>
         <div className="flex items-center gap-6">
           {/* The videos send people here; this is the way back. Each icon
               exists only if its URL was configured — an empty row of dead
-              circles would be worse than no row. Privacy and Terms, which the
-              design also lists, are deliberately NOT here: those pages do not
-              exist, and this page does not link to anything that is not there. */}
+              circles would be worse than no row. Terms, which the design also
+              lists, is deliberately NOT here: that page does not exist, and
+              this page does not link to anything that is not there. */}
           {LANDING.socials.length > 0 && (
             <div className="flex items-center gap-2.5">
               {LANDING.socials.map(({ key, url }) => (

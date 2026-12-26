@@ -3,8 +3,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
- * The two public forms ask for a last name, both halves are required, and
- * neither can send more than the server's single `name` field accepts.
+ * The two public forms ask for a last name, and neither can send more than the
+ * server's single `name` field accepts. `/contact` requires both halves; the
+ * valuation form never does, it requires the home's address instead.
  *
  * Asserted by reading the source, not by rendering: vitest here has no DOM by
  * choice (`vitest.config.ts` — "deliberately NOT adding jsdom or
@@ -28,6 +29,7 @@ const FORMS = [
     lastId: "ln-lastname",
     firstState: "f.name",
     lastState: "f.lastName",
+    nameRequired: false,
   },
   {
     file: "app/contact/page.tsx",
@@ -35,6 +37,7 @@ const FORMS = [
     lastId: "lastName",
     firstState: "f.name",
     lastState: "f.lastName",
+    nameRequired: true,
   },
 ] as const;
 
@@ -43,7 +46,7 @@ describe("the public forms ask for a full name", () => {
     for (const { file } of FORMS) expect(read(file).length).toBeGreaterThan(1000);
   });
 
-  for (const { file, firstId, lastId, firstState, lastState } of FORMS) {
+  for (const { file, firstId, lastId, firstState, lastState, nameRequired } of FORMS) {
     /**
      * One field element, found by its `id` and not by "a field whose text
      * happens to contain this string". The first draft filtered with
@@ -68,13 +71,14 @@ describe("the public forms ask for a full name", () => {
       expect(field(src, lastId)).toContain('autoComplete="family-name"');
     });
 
-    it(`${file} marks both halves required and caps their length`, () => {
+    it(`${file} ${nameRequired ? "requires" : "never requires"} the name, and caps its length`, () => {
       const src = read(file);
       // "Added the field, forgot the attribute" is the failure that looks like
       // nothing until a lead arrives with half a name.
       for (const id of [firstId, lastId]) {
         const f = field(src, id);
-        expect(f).toMatch(/\brequired\b/);
+        if (nameRequired) expect(f).toMatch(/\brequired\b/);
+        else expect(f).not.toMatch(/\brequired\b/);
         expect(f).toContain("maxLength={NAME_FIELD_MAX}");
       }
     });
@@ -114,6 +118,34 @@ describe("the public forms ask for a full name", () => {
       expect(src).not.toMatch(/name: f\.name\.trim\(\)/);
     });
   }
+});
+
+/** "What's my home worth?" needs a home and somewhere to answer, in that order. */
+describe("the valuation asks for the home first", () => {
+  const src = read("components/landing/ConsultForm.tsx");
+  const at = (id: string) => {
+    const i = src.indexOf(`id="${id}"`);
+    expect(i, id).toBeGreaterThan(0);
+    return i;
+  };
+
+  it("chips, address, email, then the optional rest", () => {
+    const chips = src.indexOf("<fieldset>");
+    expect(chips).toBeGreaterThan(0);
+    const order = [chips, at("ln-wants"), at("ln-email"), at("ln-name"), at("ln-phone")];
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+  });
+
+  it("demands the address only when valuing, and refuses blank spaces", () => {
+    expect(src).toContain('const addressRequired = goal === "valuing" && !onCalculator;');
+    const field = src.match(/<LandingField\s+id="ln-wants"[\s\S]*?\/>/)?.[0] ?? "";
+    expect(field).toContain("required={addressRequired}");
+    expect(field).toContain("nonBlank");
+  });
+
+  it("links the privacy page beside the button", () => {
+    expect(src).toContain('href="/privacy"');
+  });
 });
 
 /**

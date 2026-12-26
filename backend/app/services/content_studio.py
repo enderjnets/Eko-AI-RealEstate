@@ -175,6 +175,25 @@ async def not_our_rail() -> str | None:
     return None
 
 
+#: The writer's own instructions, copied into the text people read. Piece 200
+#: went out on three networks on 8-dic-2026 saying "First line under 125 chars:"
+#: and piece 230 was waiting for approval with "The first line is under 125
+#: characters." Narrow on purpose: a length in characters, or a field label
+#: opening a line, is never something a caption says to a reader.
+_LEAKED_INSTRUCTION = re.compile(
+    r"\b\d+\s*(?:chars?|characters?|caracteres)\b"
+    r"|^[ \t]*(?:caption|hook|cta|on[- ]screen text)[ \t]*:",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def leaked_instructions(text: str | None) -> list[dict[str, str]]:
+    return [
+        {"phrase": hit.group(0).strip(), "category": "leaked_instruction"}
+        for hit in _LEAKED_INSTRUCTION.finditer(text or "")
+    ]
+
+
 def text_violations(
     *,
     hook: str | None,
@@ -205,6 +224,9 @@ def text_violations(
     found = find_violations(
         " ".join(part for part in (hook, script, caption) if part), language
     )
+
+    for where, text in (("hook", hook), ("caption", caption)):
+        found.extend({**hit, "where": where} for hit in leaked_instructions(text))
 
     plan = scenes or {}
     narration = plan.get("narration")

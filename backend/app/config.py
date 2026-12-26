@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     # Reported by / and /api/v1/health and printed at startup. Kept in step
     # with frontend/lib/version.ts: it was left at 0.0.1 for eleven releases,
     # so the API could not tell an operator which build was live.
-    APP_VERSION: str = "0.144.1"
+    APP_VERSION: str = "0.145.0"
     APP_ENV: str = "development"
     DEBUG: bool = True
     LOG_LEVEL: str = "INFO"
@@ -436,7 +436,9 @@ class Settings(BaseSettings):
     )
     IG_COMMENT_DM_MAX_PER_HOUR: int = 60
     IG_CTA_PHRASE: str = "comment home"
-    IG_MEDIA_LOOKBACK: int = 15
+    # 100 is the most one Graph page returns. It was 15, so a CTA added to an
+    # older reel that still gets views was never read.
+    IG_MEDIA_LOOKBACK: int = 100
     IG_REPLY_WINDOW_DAYS: int = 7
     # The render worker (lane A: uploaded clips -> vertical + burned brokerage
     # line). Separate switch from generation: an agency can film clips without

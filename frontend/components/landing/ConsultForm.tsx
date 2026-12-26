@@ -175,6 +175,12 @@ function ConsultFormInner({
     : buying
       ? t("landing.form.thanksBuyingBody")
       : t("landing.form.thanksBody");
+  // The name is asked for and never demanded (25-dic-2026). It used to be
+  // required everywhere but /calculator, while the address of the home, the one
+  // thing a valuation cannot start without, was labelled optional. Measured
+  // over 90 days: 0 forms sent by a stranger. Now "Valuing" demands the address
+  // and the email, and nothing else; the name can be asked for in the reply.
+  const addressRequired = goal === "valuing" && !onCalculator;
   // The optional line under the chips. Not on /calculator: the calculation
   // already travels as `calculator`, and asking again there is friction.
   const wantsLabel = onCalculator
@@ -182,12 +188,8 @@ function ConsultFormInner({
     : buying
       ? t("landing.form.wantsBuying")
       : home
-        ? t("landing.form.wantsHome")
+        ? t(addressRequired ? "landing.form.wantsAddress" : "landing.form.wantsHome")
         : null;
-  // Only the address is demanded there, because only the address is promised.
-  // The backend refuses a lead without one anyway (`CAPTURE_REQUIRE_EMAIL`), so
-  // this drops the two the markup added on top of it, not the one that matters.
-  const nameRequired = !onCalculator;
 
   // Each chip carries the sentence it becomes. The chip label is a fragment
   // meant to be read under "I'm…", so sending it as the message produced
@@ -313,59 +315,8 @@ function ConsultFormInner({
     // alone would under-report exactly the device most of this traffic uses.
     <form onSubmit={handleSubmit} onFocusCapture={onFirstTouch}>
       <div className="space-y-4">
-        {/* Both halves of the name share the row, and the phone moves down to
-            its own. Required in the markup for the same reason the email is:
-            the browser saying so in place beats a round-trip, and an agent
-            calling a seller needs more than a first name to look them up —
-            EXCEPT under `/calculator`, where `nameRequired` is false because
-            the section above the form promises the address and nothing else.
-            The trade is deliberate: a lead with no surname is worth more than
-            the lead that was never left, and she can ask for it in her reply.
-            `maxLength` is not decoration — the server takes ONE `name` field
-            capped at 160, and 79 + 1 + 79 is 159. */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <LandingField
-            id="ln-name"
-            label={t("landing.form.name")}
-            value={f.name}
-            onChange={set("name")}
-            autoComplete="given-name"
-            maxLength={NAME_FIELD_MAX}
-            name
-            required={nameRequired}
-          />
-          <LandingField
-            id="ln-lastname"
-            label={t("landing.form.lastname")}
-            value={f.lastName}
-            onChange={set("lastName")}
-            autoComplete="family-name"
-            maxLength={NAME_FIELD_MAX}
-            name
-            required={nameRequired}
-          />
-        </div>
-        <LandingField
-          id="ln-phone"
-          label={t("landing.form.phone")}
-          type="tel"
-          value={f.phone}
-          onChange={set("phone")}
-          autoComplete="tel"
-        />
-        {/* Required in the markup too: the backend refuses a lead without an
-            address while SMS is parked (CAPTURE_REQUIRE_EMAIL), and the
-            browser saying so first beats a round-trip to learn the same. */}
-        <LandingField
-          id="ln-email"
-          label={t("landing.form.email")}
-          type="email"
-          value={f.email}
-          onChange={set("email")}
-          autoComplete="email"
-          required
-        />
-
+        {/* What they want first, then the home, then where to answer. The
+            contact details come last because they are the part people stop at. */}
         <fieldset>
           <legend className="text-[11px] uppercase tracking-[0.14em] text-ln-canvas/55">
             {t("landing.form.goal")}
@@ -404,8 +355,57 @@ function ConsultFormInner({
             value={wants}
             onChange={(e) => setWants(e.target.value)}
             maxLength={WANTS_MAX}
+            autoComplete={home ? "street-address" : undefined}
+            required={addressRequired}
+            nonBlank
           />
         )}
+
+        {/* Required in the markup too: the backend refuses a lead without an
+            address while SMS is parked (CAPTURE_REQUIRE_EMAIL), and the
+            browser saying so first beats a round-trip to learn the same. */}
+        <LandingField
+          id="ln-email"
+          label={t("landing.form.email")}
+          type="email"
+          value={f.email}
+          onChange={set("email")}
+          autoComplete="email"
+          required
+        />
+
+        {/* Both halves of the name share the row, and neither is required: a
+            lead with no surname is worth more than the lead that was never
+            left. `maxLength` is not decoration — the server takes ONE `name`
+            field capped at 160, and 79 + 1 + 79 is 159. */}
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <LandingField
+            id="ln-name"
+            label={t("landing.form.name")}
+            value={f.name}
+            onChange={set("name")}
+            autoComplete="given-name"
+            maxLength={NAME_FIELD_MAX}
+            name
+          />
+          <LandingField
+            id="ln-lastname"
+            label={t("landing.form.lastname")}
+            value={f.lastName}
+            onChange={set("lastName")}
+            autoComplete="family-name"
+            maxLength={NAME_FIELD_MAX}
+            name
+          />
+        </div>
+        <LandingField
+          id="ln-phone"
+          label={t("landing.form.phone")}
+          type="tel"
+          value={f.phone}
+          onChange={set("phone")}
+          autoComplete="tel"
+        />
 
         {/* Honeypot: offscreen for people, irresistible to a form-filling bot. */}
         <div className="absolute left-[-9999px]" aria-hidden="true">
@@ -458,6 +458,10 @@ function ConsultFormInner({
         </button>
         <p className="text-center text-[11px] tracking-[0.06em] text-ln-canvas/55">
           {t("landing.form.reassure")}
+          {" · "}
+          <a href="/privacy" className="underline underline-offset-4 hover:text-ln-cream">
+            {t("landing.footer.privacy")}
+          </a>
         </p>
       </div>
     </form>
@@ -474,6 +478,7 @@ function LandingField({
   required,
   maxLength,
   name = false,
+  nonBlank = name,
 }: {
   id: string;
   label: string;
@@ -485,6 +490,8 @@ function LandingField({
   maxLength?: number;
   /** A person's name: turn iOS autocorrect off for it. See below. */
   name?: boolean;
+  /** Refuse a value made only of spaces. On by default for a name. */
+  nonBlank?: boolean;
 }) {
   // The design draws inputs as underlined rules on the dark panel; the label
   // rides inside as a placeholder would, but stays a real <label> for a11y.
@@ -501,7 +508,7 @@ function LandingField({
         autoComplete={autoComplete}
         required={required}
         maxLength={maxLength}
-        {...(name
+        {...(nonBlank
           ? // A space passes `required`: `validity.valueMissing` is false for
             // " ", measured. Without this the form promises two fields and can
             // send neither — `fullName` trims both to nothing, `name` goes as

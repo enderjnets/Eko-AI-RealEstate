@@ -109,6 +109,7 @@ export const PUBLIC_PATHS = [
   "/start",
   "/blog",
   "/legends",
+  "/privacy",
 ];
 
 /** `/contact` and `/contact/anything` both count; `/contactos` does not. */
