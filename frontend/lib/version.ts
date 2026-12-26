@@ -1,4 +1,4 @@
-export const CURRENT_VERSION = "0.144.1";
+export const CURRENT_VERSION = "0.145.0";
 
 /** A string available in both UI languages. Rendered per the active language. */
 export interface LocalizedText {
@@ -14,6 +14,32 @@ export interface VersionEntry {
 }
 
 export const CHANGELOG: VersionEntry[] = [
+  {
+    version: "0.145.0",
+    date: "2026-12-25",
+    title: {
+      en: "Shorter valuation form, privacy page, HOME on older reels",
+      es: "Formulario más corto, página de privacidad y HOME en reels antiguos",
+    },
+    changes: [
+      {
+        en: "The valuation form asks for the address and the email; name and phone are optional.",
+        es: "El formulario de valoración pide la dirección y el correo; el nombre y el teléfono son opcionales.",
+      },
+      {
+        en: "New privacy page, linked from the form and the footer.",
+        es: "Nueva página de privacidad, enlazada desde el formulario y el pie de página.",
+      },
+      {
+        en: "\"Comment HOME\" now works on the 100 most recent Instagram posts instead of 15.",
+        es: "«Comment HOME» funciona ahora en las 100 publicaciones más recientes de Instagram, en lugar de 15.",
+      },
+      {
+        en: "A caption that carries the writer's own instructions can no longer be published.",
+        es: "Ya no se puede publicar un texto que lleve dentro las instrucciones internas de redacción.",
+      },
+    ],
+  },
   {
     version: "0.144.1",
     date: "2026-12-12",

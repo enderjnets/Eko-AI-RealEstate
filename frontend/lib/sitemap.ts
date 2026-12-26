@@ -52,6 +52,7 @@ const WEIGHT: Record<string, { changeFrequency: SitemapUrl["changeFrequency"]; p
     "/contact": { changeFrequency: "monthly", priority: 0.7 },
     // Seasonal: it stops being true in December.
     "/fall": { changeFrequency: "weekly", priority: 0.6 },
+    "/privacy": { changeFrequency: "monthly", priority: 0.2 },
   };
 
 const NEUTRAL = { changeFrequency: "monthly" as const, priority: 0.5 };

@@ -38,6 +38,7 @@ const PAGE_OF: Record<string, string[]> = {
   "/blog": ["app", "blog", "page.tsx"],
   // One route file for every legend (`/legends/<slug>`); it renders `Legend`.
   "/legends": ["app", "legends", "[slug]", "page.tsx"],
+  "/privacy": ["app", "privacy", "page.tsx"],
 };
 
 describe("the call line", () => {

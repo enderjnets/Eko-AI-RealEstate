@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.145.0] — 2026-12-25
+
+- Valuation form: what you want comes first, then the address, then the email. "Valuing" now requires the address and the email only; first name, last name and phone are optional on `/`, `/fall` and `/calculator`. Before, the name was required and the address was labelled optional.
+- New `/privacy` page, linked from the form and the home footer, describing what the site, the phone line and the Instagram DM keep.
+- Instagram: "Comment HOME" is now read on the 100 most recent posts (`IG_MEDIA_LOOKBACK`, was 15), so the line also works on older reels that still get views.
+- Content: a hook or caption that carries the writer's own instructions ("First line under 125 chars:", "CTA:") is a violation and cannot be published. Piece 200 went out with one on 8-dec.
+
 ## [0.144.1] — 2026-12-12
 
 - Instagram: the comment DM now shows a short link (`https://www.denverhomestory.com/h/<piece>`) instead of the long tagged URL. The site's `/h/` redirect adds the same tags, so each lead still shows which video it came from.
