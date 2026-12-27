@@ -1,4 +1,4 @@
-export const CURRENT_VERSION = "0.146.0";
+export const CURRENT_VERSION = "0.147.0";
 
 /** A string available in both UI languages. Rendered per the active language. */
 export interface LocalizedText {
@@ -14,6 +14,20 @@ export interface VersionEntry {
 }
 
 export const CHANGELOG: VersionEntry[] = [
+  {
+    version: "0.147.0",
+    date: "2026-12-27",
+    title: {
+      en: "The valuation form offers recent sales",
+      es: "El formulario de valoración ofrece ventas recientes",
+    },
+    changes: [
+      {
+        en: "The valuation section and the Instagram HOME message now offer what similar homes nearby sold for, by email, instead of what the home is worth.",
+        es: "La sección de valoración y el mensaje de Instagram al comentar HOME ofrecen ahora por cuánto se vendieron casas parecidas cerca, por correo, en lugar de cuánto vale la casa.",
+      },
+    ],
+  },
   {
     version: "0.146.0",
     date: "2026-12-26",

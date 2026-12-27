@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     # Reported by / and /api/v1/health and printed at startup. Kept in step
     # with frontend/lib/version.ts: it was left at 0.0.1 for eleven releases,
     # so the API could not tell an operator which build was live.
-    APP_VERSION: str = "0.146.0"
+    APP_VERSION: str = "0.147.0"
     APP_ENV: str = "development"
     DEBUG: bool = True
     LOG_LEVEL: str = "INFO"
@@ -436,8 +436,9 @@ class Settings(BaseSettings):
     # build_link would add to IG_COMMENT_DM_URL (frontend/next.config.js).
     IG_COMMENT_DM_SHORT_URL: str = "https://www.denverhomestory.com/h/"
     IG_COMMENT_DM_TEXT: str = (
-        "Thanks for commenting! 🏰 Curious what your Denver home is worth today? "
-        "Start here, it's free: {link}\n\n"
+        "Thanks for commenting! 🏡 Want to see what homes like yours in Denver actually "
+        "sold for? Leave your address here and we'll email you recent sales from public "
+        "records, free: {link}\n\n"
         "Engel & Voelkers · Each office independently owned and operated"
     )
     IG_COMMENT_DM_MAX_PER_HOUR: int = 60

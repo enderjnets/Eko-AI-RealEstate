@@ -1052,10 +1052,10 @@ const EN: Record<string, string> = {
   // {price}" and the options circuit (0.140.0) is what delivers it.
   "landing.consult.titleA": "Your search,",
   "landing.consult.titleItalic": "our shortlist",
-  "landing.consult.valueTitleA": "What's your home",
-  "landing.consult.valueTitleItalic": "worth today",
+  "landing.consult.valueTitleA": "What homes like yours",
+  "landing.consult.valueTitleItalic": "actually sold for",
   "landing.consult.valueBody":
-    "Tell us where it is, and Natalia & Robbie will tell you what it's worth today.",
+    "Leave your Denver address and we'll email you recent sales of similar homes nearby, from public records. It's free, and it isn't an appraisal.",
   "landing.consult.body":
     "Buying: the area, the budget, what you need — we send homes that fit, and why each one made the list. Selling: what your home is worth today.",
   "landing.form.name": "First name (optional)",
@@ -1072,6 +1072,13 @@ const EN: Record<string, string> = {
   "landing.form.submit": "Send",
   "landing.form.submitBuying": "Send me homes that fit",
   "landing.form.submitHome": "Tell me what it's worth",
+  // "Valuing" with an address: the emailed sales report (SOLD_REPORT_ORG_ID).
+  // These, `landing.consult.value*` and the DM only hold while that report is switched on.
+  "landing.form.submitSales": "Email me the sales",
+  "landing.form.reassureSales": "It usually arrives within minutes",
+  "landing.form.thanksSalesTitle": "Check your email.",
+  "landing.form.thanksSalesBody":
+    "If we find enough similar sales, they'll be there in a few minutes. If not, we'll write to tell you. Don't see it? Check your spam folder.",
   "landing.form.wantsBuying": "What are you looking for? Area, budget, bedrooms (optional)",
   "landing.form.wantsHome": "The address or neighborhood (optional)",
   "landing.form.wantsAddress": "The address of your home",
@@ -2268,10 +2275,10 @@ const ES: Record<string, string> = {
   "landing.voices.eyebrow": "En sus palabras",
   "landing.consult.titleA": "Tu búsqueda,",
   "landing.consult.titleItalic": "nuestra selección",
-  "landing.consult.valueTitleA": "¿Cuánto vale",
-  "landing.consult.valueTitleItalic": "hoy tu casa",
+  "landing.consult.valueTitleA": "Por cuánto se vendieron",
+  "landing.consult.valueTitleItalic": "casas como la tuya",
   "landing.consult.valueBody":
-    "Dinos dónde está y Natalia y Robbie te dirán cuánto vale hoy.",
+    "Déjanos tu dirección en Denver y te enviamos por correo ventas recientes de casas parecidas cerca de la tuya, sacadas de registros públicos. Es gratis y no es una tasación.",
   "landing.consult.body":
     "Si compras: la zona, el presupuesto, lo que necesitas — te mandamos casas que encajan y por qué entró cada una. Si vendes: cuánto vale hoy tu casa.",
   "landing.form.name": "Nombre (opcional)",
@@ -2288,6 +2295,11 @@ const ES: Record<string, string> = {
   "landing.form.submit": "Enviar",
   "landing.form.submitBuying": "Mándame casas que encajen",
   "landing.form.submitHome": "Dime cuánto vale",
+  "landing.form.submitSales": "Envíame las ventas",
+  "landing.form.reassureSales": "Suele llegar en unos minutos",
+  "landing.form.thanksSalesTitle": "Mira tu correo.",
+  "landing.form.thanksSalesBody":
+    "Si encontramos suficientes ventas parecidas, te llegarán en unos minutos. Si no, te escribiremos para decírtelo. ¿No lo ves? Mira en la carpeta de spam.",
   "landing.form.wantsBuying": "¿Qué buscas? Zona, presupuesto, habitaciones (opcional)",
   "landing.form.wantsHome": "La dirección o el barrio (opcional)",
   "landing.form.wantsAddress": "La dirección de tu casa",

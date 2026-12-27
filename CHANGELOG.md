@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.147.0] — 2026-12-27
+
+- Landing: with `intent=value` the consult section offers what the sales report sends, "What homes like yours actually sold for", instead of a value. With "Valuing" picked, the button, the line under it and the thank-you text say an email with recent sales is coming, or a note when there are not enough. "Selling", "Buying" and `/calculator` are unchanged.
+- Instagram: the default comment DM (`IG_COMMENT_DM_TEXT`) offers the same.
+- Deploy with the report switched on (`SOLD_REPORT_ORG_ID`, `SOLD_REPORT_AGENTS`): with it off, these texts promise an email that is never sent.
+
 ## [0.146.0] — 2026-12-26
 
 - Valuation form: an address in Denver can be answered at once with an email of 2–3 similar recent sales, from the City and County of Denver's open data. No price opinion. A home outside Denver, or without enough similar sales, gets a short email with no figures. Off by default: `SOLD_REPORT_ORG_ID=0`; the names in the email come from `SOLD_REPORT_AGENTS`.

@@ -117,6 +117,8 @@ def test_blank_dm_text_and_url_fall_back_to_the_defaults() -> None:
 
     s = Settings(IG_COMMENT_DM_TEXT="", IG_COMMENT_DM_URL="  ")
     assert "{link}" in s.IG_COMMENT_DM_TEXT
+    # It offers recorded sales, not a value: the sales report prices nothing.
+    assert "sold for" in s.IG_COMMENT_DM_TEXT and "worth" not in s.IG_COMMENT_DM_TEXT
     assert s.IG_COMMENT_DM_URL.startswith("https://www.denverhomestory.com/")
 
 

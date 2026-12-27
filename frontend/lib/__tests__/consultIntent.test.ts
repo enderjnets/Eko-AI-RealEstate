@@ -42,4 +42,16 @@ describe("a sell button opens the form as a valuation (5-nov-2026)", () => {
       expect(i18n.match(new RegExp(`"${key.replace(/\./g, "\\.")}"`, "g"))).toHaveLength(2);
     }
   });
+
+  it("an owner is promised recorded sales by email, never a value", () => {
+    const i18n = read("lib", "i18n.tsx");
+    const form = read("components", "landing", "ConsultForm.tsx");
+    for (const key of ["submitSales", "reassureSales", "thanksSalesTitle", "thanksSalesBody"]) {
+      expect(i18n.match(new RegExp(`"landing\\.form\\.${key}"`, "g"))).toHaveLength(2);
+      expect(form).toMatch(new RegExp(`addressRequired\\s*\\?\\s*(t\\()?"landing\\.form\\.${key}"`));
+    }
+    const promised = [...i18n.matchAll(/"landing\.consult\.value\w+":\s*"([^"]+)"/g)].map((m) => m[1]);
+    expect(promised).toHaveLength(6);
+    for (const line of promised) expect(line).not.toMatch(/worth|cu[aá]nto vale/i);
+  });
 });

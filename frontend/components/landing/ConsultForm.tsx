@@ -160,27 +160,29 @@ function ConsultFormInner({
   // only "Send", because promising either would be promising the wrong one.
   const buying = goal === "buying";
   const home = goal === "selling" || goal === "valuing";
-  const submitLabel = onCalculator
-    ? t("calculator.form.submit")
-    : buying
-      ? t("landing.form.submitBuying")
-      : home
-        ? t("landing.form.submitHome")
-        : t("landing.form.submit");
-  const thanksTitle = onCalculator
-    ? t("calculator.form.thanksTitle")
-    : t("landing.form.thanksTitle");
-  const thanksBody = onCalculator
-    ? t("calculator.form.thanksBody")
-    : buying
-      ? t("landing.form.thanksBuyingBody")
-      : t("landing.form.thanksBody");
   // The name is asked for and never demanded (25-dic-2026). It used to be
   // required everywhere but /calculator, while the address of the home, the one
   // thing a valuation cannot start without, was labelled optional. Measured
   // over 90 days: 0 forms sent by a stranger. Now "Valuing" demands the address
   // and the email, and nothing else; the name can be asked for in the reply.
   const addressRequired = goal === "valuing" && !onCalculator;
+  const submitLabel = onCalculator
+    ? t("calculator.form.submit")
+    : buying
+      ? t("landing.form.submitBuying")
+      : addressRequired
+        ? t("landing.form.submitSales")
+        : home
+          ? t("landing.form.submitHome")
+          : t("landing.form.submit");
+  const thanksTitle = onCalculator
+    ? t("calculator.form.thanksTitle")
+    : t(addressRequired ? "landing.form.thanksSalesTitle" : "landing.form.thanksTitle");
+  const thanksBody = onCalculator
+    ? t("calculator.form.thanksBody")
+    : buying
+      ? t("landing.form.thanksBuyingBody")
+      : t(addressRequired ? "landing.form.thanksSalesBody" : "landing.form.thanksBody");
   // The optional line under the chips. Not on /calculator: the calculation
   // already travels as `calculator`, and asking again there is friction.
   const wantsLabel = onCalculator
@@ -457,7 +459,7 @@ function ConsultFormInner({
           <ArrowRight className="h-[15px] w-[15px]" />
         </button>
         <p className="text-center text-[11px] tracking-[0.06em] text-ln-canvas/55">
-          {t("landing.form.reassure")}
+          {t(addressRequired ? "landing.form.reassureSales" : "landing.form.reassure")}
           {" · "}
           <a href="/privacy" className="underline underline-offset-4 hover:text-ln-cream">
             {t("landing.footer.privacy")}
