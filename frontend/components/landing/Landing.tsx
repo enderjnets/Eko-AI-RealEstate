@@ -773,11 +773,11 @@ function ConsultHeading({ value }: { value: boolean }) {
   const { t } = useI18n();
   return (
     <div>
-      <h2 className="font-ln-serif text-[44px] font-light leading-none tracking-[-0.02em] text-ln-cream sm:text-[60px] lg:text-[76px]">
+      <h2 className="[text-wrap:balance] font-ln-serif text-[44px] font-light leading-none tracking-[-0.02em] text-ln-cream sm:text-[60px] lg:text-[76px]">
         {t(value ? "landing.consult.valueTitleA" : "landing.consult.titleA")}
         <br />
         <span className="italic">{t(value ? "landing.consult.valueTitleItalic" : "landing.consult.titleItalic")}</span>
-        {value ? "?" : "."}
+        .
       </h2>
       <p className="mt-6 max-w-[430px] text-base leading-[1.8] text-ln-canvas/80">
         {t(value ? "landing.consult.valueBody" : "landing.consult.body")}
