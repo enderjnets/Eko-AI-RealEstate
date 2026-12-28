@@ -448,6 +448,9 @@ async def capture_lead(sub: FormSubmission, db: AsyncSession) -> dict[str, objec
         "lead_id": lead.id,
         "is_new_lead": is_new,
         "message_id": inbound.id,
+        # Whether THIS submission carried a calculation. The lead keeps its last
+        # snapshot for good, so the snapshot cannot answer that.
+        "calculated": snapshot is not None,
     }
 
 

@@ -523,7 +523,6 @@ async def _compose_and_mail(
         if (
             lead is None
             or not (lead.email or "").strip()
-            or lead.calculator_snapshot is not None
             or lead.human_takeover
             or is_noncommercial(lead.meta)
             or not await may_send_automated(lead, CHANNEL_EMAIL, db)
@@ -555,7 +554,7 @@ async def _compose_and_mail(
                 to=lead.email,
                 subject=subject,
                 body_text=body,
-                body_html=html + footer_html,
+                body_html=html.removesuffix("</div>") + footer_html + "</div>",
                 unsubscribe_url=unsubscribe_url(lead_id),
             )
             external_id = str((sent or {}).get("id") or "") or None

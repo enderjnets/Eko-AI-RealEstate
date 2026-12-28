@@ -29,17 +29,24 @@ a consumer is held to the same rule as a figure in a video.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
+from html import escape
 from typing import Any
 
 from app.models.channel_route import CHANNEL_EMAIL
 from app.services.calculator import _round, compare, solve_price
 from app.services.email import send_email
-from app.services.email_compliance import MissingPostalAddress, build_footer, unsubscribe_url
+from app.services.email_compliance import (
+    MissingPostalAddress,
+    build_footer,
+    build_footer_html,
+    unsubscribe_url,
+)
 from app.services.fair_housing import find_violations
 
 log = logging.getLogger(__name__)
 
-__all__ = ["render_breakdown", "send_calculator_breakdown"]
+__all__ = ["render_breakdown", "render_breakdown_html", "send_calculator_breakdown"]
 
 _CREDIT = {
     "en": {"excellent": "Excellent", "good": "Good", "fair": "Fair"},
@@ -143,6 +150,76 @@ def _row(label: str, value: str, note: str | None = None) -> str:
     return f"{line}  ({note})" if note else line
 
 
+_Row = tuple[str, str, str | None]
+
+
+@dataclass(frozen=True)
+class _Breakdown:
+    """What the email says, before anyone renders it.
+
+    Text and HTML are two renderings of these facts, so a figure cannot differ
+    between the half a person reads and the half the tests read.
+    """
+
+    lang: str
+    told: list[_Row]
+    #: Empty, all three, when the page showed no price.
+    points: list[_Row]
+    net_title: str
+    net: str
+    parts: list[_Row]
+    assumptions: list[_Row]
+
+
+def _breakdown(snapshot: dict[str, Any]) -> _Breakdown:
+    lang = snapshot.get("lang") if snapshot.get("lang") in ("en", "es") else "en"
+    t = _T[lang]
+    inputs = snapshot["inputs"]
+    a = snapshot["assumptions"]
+    result = snapshot["result"]
+    per = "/mo" if lang == "en" else "/mes"
+    told: list[_Row] = [
+        (t["rent"], f"{_money(inputs['rent'])}{per}", None),
+        (t["savings"], _money(inputs["savings"]), None),
+        (t["credit"], _CREDIT[lang][inputs["credit"]], None),
+    ]
+    if result.get("capped_by") == "floor":
+        # No price was shown, so there is no comparison to print. Saying one
+        # anyway would describe a purchase that was never offered.
+        return _Breakdown(lang, told, [], "", "", [], [])
+
+    # Recomputed from what was stored, never merged with today's defaults.
+    solved = solve_price(inputs, a)
+    horizon = compare(inputs, a, solved["price"])
+    return _Breakdown(
+        lang=lang,
+        told=told,
+        points=[
+            (t["price"], _money(result["price"]), None),
+            (t["monthly"], f"{_money(result['monthly']['total'])}{per}", t["monthly_note"]),
+        ],
+        net_title=t["net"].format(years=int(a.get("years", 5))),
+        net=_money(horizon["net"]),
+        parts=[
+            (t["growth"], _money(horizon["appreciation"]), None),
+            (t["paid"], _money(horizon["amortization"]), None),
+            (t["cash"], _money(horizon["cashflow_diff"]), None),
+            (t["closing"], _money(-horizon["closing"]), None),
+            (t["selling"], _money(-horizon["selling"]), None),
+        ],
+        assumptions=[
+            (t["a_appr"], _pct(a["appreciation"]), None),
+            (t["a_rent"], _pct(a["rent_growth"]), None),
+            (t["a_rate"], _pct(a["rate"] + a["rate_spread"][inputs["credit"]]), None),
+            (t["a_tax"], _pct(a["tax_rate"]), None),
+            (t["a_ins"], _pct(a["insurance_rate"]), None),
+            (t["a_maint"], _pct(a["maintenance_rate"]), t["a_maint_note"]),
+            (t["a_close"], _pct(a["closing_rate"], 1), None),
+            (t["a_sell"], _pct(a["selling_rate"], 1), None),
+        ],
+    )
+
+
 def render_breakdown(snapshot: dict[str, Any]) -> tuple[str, str]:
     """`(subject, body)` for one stored snapshot. Pure: no I/O, no settings.
 
@@ -150,65 +227,87 @@ def render_breakdown(snapshot: dict[str, Any]) -> tuple[str, str]:
     is the part with Fair Housing exposure, and prose that only exists inside an
     async function that talks to Resend is prose nobody asserts on.
     """
-    lang = snapshot.get("lang") if snapshot.get("lang") in ("en", "es") else "en"
-    t = _T[lang]
-    inputs = snapshot["inputs"]
-    a = snapshot["assumptions"]
-    result = snapshot["result"]
-    years = int(a.get("years", 5))
-
-    out: list[str] = [t["intro"], ""]
-    out += [
-        t["told"],
-        _row(t["rent"], f"{_money(inputs['rent'])}/mo" if lang == "en" else f"{_money(inputs['rent'])}/mes"),
-        _row(t["savings"], _money(inputs["savings"])),
-        _row(t["credit"], _CREDIT[lang][inputs["credit"]]),
-        "",
-    ]
-
-    if result.get("capped_by") == "floor":
-        # No price was shown, so there is no comparison to print. Saying one
-        # anyway would describe a purchase that was never offered.
+    b = _breakdown(snapshot)
+    t = _T[b.lang]
+    out: list[str] = [t["intro"], "", t["told"], *(_row(*r) for r in b.told), ""]
+    if not b.points:
         out += [t["floor"], "", t["caveat"], "", t["sign"]]
         return t["subject"], "\n".join(out)
-
-    # Recomputed from what was stored, never merged with today's defaults.
-    solved = solve_price(inputs, a)
-    horizon = compare(inputs, a, solved["price"])
-
     out += [
-        t["points"],
-        _row(t["price"], _money(result["price"])),
-        _row(
-            t["monthly"],
-            f"{_money(result['monthly']['total'])}/mo"
-            if lang == "en"
-            else f"{_money(result['monthly']['total'])}/mes",
-            t["monthly_note"],
-        ),
-        "",
-        t["net"].format(years=years) + f"   {_money(horizon['net'])}",
-        _row(t["growth"], _money(horizon["appreciation"])),
-        _row(t["paid"], _money(horizon["amortization"])),
-        _row(t["cash"], _money(horizon["cashflow_diff"])),
-        _row(t["closing"], _money(-horizon["closing"])),
-        _row(t["selling"], _money(-horizon["selling"])),
-        "",
-        t["assum"],
-        _row(t["a_appr"], _pct(a["appreciation"])),
-        _row(t["a_rent"], _pct(a["rent_growth"])),
-        _row(t["a_rate"], _pct(a["rate"] + a["rate_spread"][inputs["credit"]])),
-        _row(t["a_tax"], _pct(a["tax_rate"])),
-        _row(t["a_ins"], _pct(a["insurance_rate"])),
-        _row(t["a_maint"], _pct(a["maintenance_rate"]), t["a_maint_note"]),
-        _row(t["a_close"], _pct(a["closing_rate"], 1)),
-        _row(t["a_sell"], _pct(a["selling_rate"], 1)),
-        "",
-        t["caveat"],
-        "",
-        t["sign"],
+        t["points"], *(_row(*r) for r in b.points), "",
+        f"{b.net_title}   {b.net}", *(_row(*r) for r in b.parts), "",
+        t["assum"], *(_row(*r) for r in b.assumptions), "",
+        t["caveat"], "", t["sign"],
     ]
     return t["subject"], "\n".join(out)
+
+
+def render_breakdown_html(snapshot: dict[str, Any], footer_html: str = "") -> str:
+    """The same facts laid out like the sales report. Inline styles and tables
+    only: Gmail strips `<style>` blocks, and Outlook ignores flexbox."""
+    b = _breakdown(snapshot)
+    t = _T[b.lang]
+    navy, grey = "#032D52", "#4d5a66"
+
+    def heading(words: str) -> str:
+        return (
+            f'<h2 style="font:bold 13px Helvetica,Arial,sans-serif;letter-spacing:.06em;'
+            f'color:{navy};margin:26px 0 6px;">{escape(words)}</h2>'
+        )
+
+    def table(rows: list[_Row], size: int = 16) -> str:
+        cells = ""
+        for label, value, note in rows:
+            small = (
+                f'<div style="font-size:12px;color:{grey};">{escape(note)}</div>' if note else ""
+            )
+            line = "border-bottom:1px solid #e0e4e8;padding:9px 0;"
+            cells += (
+                f'<tr><td style="{line}vertical-align:top;">{escape(label)}{small}</td>'
+                f'<td align="right" style="{line}padding-left:14px;vertical-align:top;'
+                f'white-space:nowrap;font-weight:bold;color:{navy};">{escape(value)}</td></tr>'
+            )
+        return (
+            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+            f'style="border-collapse:collapse;font-size:{size}px;color:#1d2a36;">{cells}</table>'
+        )
+
+    out = [
+        '<div style="max-width:600px;margin:0 auto;font:16px/1.5 Helvetica,Arial,sans-serif;'
+        'color:#1d2a36;">',
+        f'<h1 style="font:bold 26px/1.2 Georgia,serif;color:{navy};margin:0 0 6px;">'
+        f'{escape(t["subject"])}</h1>'
+        f'<div style="border-bottom:3px solid #FBB300;padding-bottom:12px;color:{grey};">'
+        f'{escape(t["intro"])}</div>',
+    ]
+    if b.points:
+        (label, price, _), (m_label, monthly, m_note) = b.points
+        out.append(
+            '<div style="background:#FFF6DC;border:1px solid #e0e4e8;border-radius:8px;'
+            'padding:16px 18px;margin:20px 0 0;">'
+            f'<div style="color:{grey};">{escape(label)}</div>'
+            f'<div style="font:bold 34px/1.2 Georgia,serif;color:{navy};">{escape(price)}</div>'
+            f'<div style="margin-top:8px;">{escape(m_label)}: <b>{escape(monthly)}</b></div>'
+            f'<div style="font-size:12px;color:{grey};">{escape(m_note or "")}</div></div>'
+        )
+    out.append(heading(t["told"]) + table(b.told))
+    if b.points:
+        out.append(
+            heading(b.net_title)
+            + f'<div style="font:bold 26px/1.2 Georgia,serif;color:{navy};margin:0 0 4px;">'
+            f"{escape(b.net)}</div>"
+            + table(b.parts)
+            + heading(t["assum"])
+            + table(b.assumptions, 14)
+        )
+    else:
+        out.append(f'<p style="margin:20px 0 0;">{escape(t["floor"])}</p>')
+    out.append(
+        f'<p style="font-size:14px;color:{grey};margin:20px 0;">{escape(t["caveat"])}</p>'
+        f'<div style="background:{navy};color:#ffffff;border-radius:8px;padding:16px 20px;">'
+        f'{escape(t["sign"])}</div>{footer_html}</div>'
+    )
+    return "".join(out)
 
 
 async def send_calculator_breakdown(lead_id: int) -> None:
@@ -258,6 +357,12 @@ async def send_calculator_breakdown(lead_id: int) -> None:
                 brokerage_line=settings_row,
                 lang=snapshot.get("lang"),
             )
+            html = render_breakdown_html(
+                snapshot,
+                build_footer_html(
+                    lead_id=lead_id, brokerage_line=settings_row, lang=snapshot.get("lang")
+                ),
+            )
         except MissingPostalAddress as exc:
             # The dark state, and it is loud on purpose: somebody grepping the
             # log should find the channel waiting on one line of config rather
@@ -277,6 +382,7 @@ async def send_calculator_breakdown(lead_id: int) -> None:
                 to=lead.email,
                 subject=subject,
                 body_text=body,
+                body_html=html,
                 unsubscribe_url=unsubscribe_url(lead_id),
             )
             external_id = str(sent.get("id") or "") or None

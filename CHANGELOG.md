@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.147.1] — 2026-12-28
+
+- Lead emails: the answer to a form now depends on what that form carried, not on a calculation saved in an earlier visit. An owner who had once used the calculator asked for recent sales and got the old rent-vs-buy numbers again; Clara also stayed silent on every later form from such a person.
+- The rent-vs-buy email has an HTML half, laid out like the sales report. Same figures as the text half. The sales report's legal footer now sits in the same column as the rest.
+
 ## [0.147.0] — 2026-12-27
 
 - Landing: with `intent=value` the consult section offers what the sales report sends, "What homes like yours actually sold for", instead of a value. With "Valuing" picked, the button, the line under it and the thank-you text say an email with recent sales is coming, or a note when there are not enough. "Selling", "Buying" and `/calculator` are unchanged.

@@ -11,10 +11,12 @@ repo's own gate, and an empirical pass beats a second reading.
 """
 from __future__ import annotations
 
+from html import escape
+
 import pytest
 
 from app.services.calculator import DEFAULTS, build_snapshot
-from app.services.calculator_email import _T, render_breakdown
+from app.services.calculator_email import _T, _breakdown, render_breakdown, render_breakdown_html
 from app.services.fair_housing import find_violations
 
 INPUTS = {"rent": 2100, "savings": 15000, "credit": "good"}
@@ -123,3 +125,25 @@ def test_an_unknown_language_falls_back_to_english() -> None:
     snapshot["lang"] = "fr"
     subject, _ = render_breakdown(snapshot)
     assert subject == _T["en"]["subject"]
+
+
+# ── the HTML half ────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("lang", ["en", "es"])
+def test_the_html_carries_every_figure_the_text_does(lang: str) -> None:
+    snapshot = _snapshot(lang=lang)
+    b = _breakdown(snapshot)
+    html, (_, body) = render_breakdown_html(snapshot), render_breakdown(snapshot)
+    for label, value, note in [*b.told, *b.points, *b.parts, *b.assumptions]:
+        for words in filter(None, (label, value, note)):
+            assert escape(words) in html, words
+            assert words in body, words
+    assert b.net in html and escape(_T[lang]["caveat"]) in html
+
+
+def test_a_floor_snapshot_shows_no_price_in_html_either() -> None:
+    snapshot = build_snapshot({"rent": 400, "savings": 0, "credit": "fair"}, None, lang="en")
+    html = render_breakdown_html(snapshot, "<i>footer</i>")
+    assert "below what homes in Denver" in html and "<i>footer</i>" in html
+    assert "COMPARED WITH RENTING" not in html and "Could buy up to" not in html

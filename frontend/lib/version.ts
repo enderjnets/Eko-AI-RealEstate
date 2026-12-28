@@ -1,4 +1,4 @@
-export const CURRENT_VERSION = "0.147.0";
+export const CURRENT_VERSION = "0.147.1";
 
 /** A string available in both UI languages. Rendered per the active language. */
 export interface LocalizedText {
@@ -14,6 +14,24 @@ export interface VersionEntry {
 }
 
 export const CHANGELOG: VersionEntry[] = [
+  {
+    version: "0.147.1",
+    date: "2026-12-28",
+    title: {
+      en: "The calculator email is laid out, and an old one no longer comes back",
+      es: "El correo de la calculadora tiene formato, y uno viejo ya no vuelve",
+    },
+    changes: [
+      {
+        en: "The rent-vs-buy email is designed like the sales email instead of plain text.",
+        es: "El correo de alquilar o comprar tiene el mismo diseño que el de ventas, en lugar de texto plano.",
+      },
+      {
+        en: "Someone who once used the calculator and now asks for recent sales gets the sales, not their old numbers.",
+        es: "Quien usó una vez la calculadora y ahora pide ventas recientes recibe las ventas, no sus números viejos.",
+      },
+    ],
+  },
   {
     version: "0.147.0",
     date: "2026-12-27",

@@ -113,11 +113,11 @@ def _patched(mail: Mail, build=None):
     return stack
 
 
-async def _submit(email: str, message: str) -> None:
+async def _submit(email: str, message: str, **more) -> None:
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         r = await c.post("/api/v1/public/leads", json={
             "name": "Pat Doe", "email": email, "message": message, "consent": True,
-            "consent_text": "I agree to be contacted."})
+            "consent_text": "I agree to be contacted.", **more})
         assert r.status_code == 202, r.text
 
 
@@ -260,3 +260,27 @@ async def test_an_opted_out_owner_is_not_mailed() -> None:
     with _patched(mail):
         await _submit(who, HOME_MSG)
     assert mail.to(who) == []
+
+
+CALC = {"rent": 3000, "savings": 60000, "credit": "good", "lang": "en"}
+
+
+@pytest.mark.parametrize("then", ["home", "buyer"])
+async def test_an_old_calculation_does_not_answer_a_new_question(then) -> None:
+    """Measured 2026-12-28: an owner asked for sales and got September's
+    rent-vs-buy numbers, because the lead still carried that snapshot."""
+    mail, who = Mail(), f"i{then}@soldreport.test"
+    with _patched(mail), patch("app.api.v1.public.answer_the_form", new=AsyncMock()) as clara:
+        await _submit(who, "I'm looking to buy.", calculator=CALC)
+        assert [m["subject"] for m in mail.to(who)] == ["Your Denver rent-vs-buy numbers"]
+        assert "$60,000" in mail.to(who)[0]["body_html"]
+        assert "Unsubscribe" in mail.to(who)[0]["body_html"]
+        clara.assert_not_awaited()
+        await _submit(who, HOME_MSG if then == "home" else "Can we see a place on Friday?")
+    assert (await _lead(who)).calculator_snapshot is not None
+    if then == "home":
+        assert len(mail.to(who)) == 2 and "$400,000" in mail.to(who)[1]["body_html"]
+        clara.assert_not_awaited()
+    else:
+        assert len(mail.to(who)) == 1
+        clara.assert_awaited_once()
