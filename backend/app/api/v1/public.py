@@ -674,7 +674,14 @@ async def capture(
         # An owner who left the address of their home gets the recorded sales
         # around it. The agency is not interrupted yet: it hears about them when
         # they answer. None means this form is not that case.
-        report = await send_sold_report(captured["lead_id"], message=body.message)
+        # Decided by what THIS form carried: a snapshot from an earlier visit once
+        # answered an owner's request for sales with old rent-vs-buy numbers.
+        calculated = bool(captured.get("calculated"))
+        report = (
+            None
+            if calculated
+            else await send_sold_report(captured["lead_id"], message=body.message)
+        )
         if report is not None:
             await send_new_lead_notice(
                 captured["lead_id"],
@@ -689,7 +696,8 @@ async def capture(
         # email them twice, and the status above is already the only place that
         # knows. Sends nothing at all until `POSTAL_ADDRESS` is configured — it
         # says so in the log rather than failing.
-        await send_calculator_breakdown(captured["lead_id"])
+        if calculated:
+            await send_calculator_breakdown(captured["lead_id"])
         # And Clara answers, when the breakdown did not. Measured on
         # 2026-09-19: a real submission produced a lead, a notice to the agency
         # and a Telegram to the operator, and the person who had just been
@@ -698,7 +706,8 @@ async def capture(
         # made. Same position as the two above, after the commit and inside
         # `"ok"`, so a duplicate submit stays silent; never raises, so a reply
         # that fails costs the reply and not the capture.
-        await answer_the_form(captured["lead_id"], message=body.message)
+        else:
+            await answer_the_form(captured["lead_id"], message=body.message)
 
     # Deliberately says nothing about whether the lead was new, merged or
     # duplicate: that is a membership oracle for anyone who wants to test

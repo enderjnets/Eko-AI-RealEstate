@@ -28,9 +28,9 @@ with `intent` empty and scored 0 on it. Feeding the same sentence through the
 pipeline is what makes that comment true.
 
 ── What this deliberately does not do ──────────────────────────────────────
-Nothing when the visitor left a calculator snapshot: they already get their own
-numbers back from `send_calculator_breakdown`, and two emails within seconds of
-one button is worse than one.
+It is not called when the form carried a calculation: `public.py` sends those
+people their own numbers with `send_calculator_breakdown`, and two emails within
+seconds of one button is worse than one.
 
 Nothing when there is no email address. And it never raises: the visitor has
 already submitted, the lead is already durable, and a failure here must cost
@@ -95,11 +95,6 @@ async def answer_the_form(lead_id: int, *, message: str | None) -> bool:
             # locked costs nothing and is read by whoever edits this next.
             if lead.opted_out_at is not None:
                 log.info("Lead %d: opted out, so no reply to the form", lead_id)
-                return False
-
-            if lead.calculator_snapshot is not None:
-                # `send_calculator_breakdown` is already writing to them.
-                log.info("Lead %d: the breakdown answers this one", lead_id)
                 return False
 
             parsed = ParsedMessage(
