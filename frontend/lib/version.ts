@@ -1,4 +1,4 @@
-export const CURRENT_VERSION = "0.147.1";
+export const CURRENT_VERSION = "0.147.2";
 
 /** A string available in both UI languages. Rendered per the active language. */
 export interface LocalizedText {
@@ -14,6 +14,20 @@ export interface VersionEntry {
 }
 
 export const CHANGELOG: VersionEntry[] = [
+  {
+    version: "0.147.2",
+    date: "2026-12-30",
+    title: {
+      en: "The sales report waits for the city's records",
+      es: "El informe de ventas espera a los registros de la ciudad",
+    },
+    changes: [
+      {
+        en: "Some owners got the email without figures because Denver's records took more than 12 seconds. It now waits up to a minute, and the person at the form does not wait.",
+        es: "Algunos propietarios recibían el correo sin cifras porque los registros de Denver tardaban más de 12 segundos. Ahora espera hasta un minuto, y la persona que rellena el formulario no espera.",
+      },
+    ],
+  },
   {
     version: "0.147.1",
     date: "2026-12-28",

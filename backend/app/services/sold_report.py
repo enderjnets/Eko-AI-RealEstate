@@ -57,7 +57,9 @@ MAX_ROWS = 5000
 
 WINDOW_DAYS = 183
 MIN_COMPS, MAX_COMPS = 2, 3
-LOOKUP_TIMEOUT_SECONDS = 12.0
+# The first question about a neighbourhood is slow: on 2026-12-30, 5 of 15 homes
+# took 15-18 s, and with a 12 s limit an owner got the email without figures.
+LOOKUP_TIMEOUT_SECONDS = 60.0
 
 Query = Callable[[str, str, str], Awaitable[list[dict]]]
 
@@ -127,7 +129,7 @@ def address_in(message: str | None) -> str | None:
     A neighbourhood ("Wash Park") has no street number and stays with Clara.
     """
     found = _LABEL.search(message or "")
-    typed = " ".join(found.group(1).split()) if found else ""
+    typed = " ".join(found.group(1).split()).rstrip(" .,") if found else ""
     return typed if re.match(r"\d{1,6}\s+\S", typed) else None
 
 

@@ -18,7 +18,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy import func, select, update
@@ -68,7 +68,7 @@ from app.services.landing_analytics import (
 )
 from app.services.lead_notify import send_new_lead_notice
 from app.services.media_public import parse_range, read_range, resolve_public_media
-from app.services.sold_report import send_sold_report
+from app.services.sold_report import address_in, send_sold_report
 from app.services.tenant_context import set_org_id
 from app.services.tenant_resolver import WebhookOrgUnresolved, webhook_org_or_refuse
 
@@ -487,9 +487,54 @@ async def _claim_landing_session(
     )
 
 
+async def _after_capture(captured: dict, message: str | None, org_id: int) -> None:
+    """Who hears about a lead that is already saved, and what the person gets back."""
+    set_org_id(org_id)
+    # An owner who left the address of their home gets the recorded sales
+    # around it. The agency is not interrupted yet: it hears about them when
+    # they answer. None means this form is not that case.
+    # Decided by what THIS form carried: a snapshot from an earlier visit once
+    # answered an owner's request for sales with old rent-vs-buy numbers.
+    calculated = bool(captured.get("calculated"))
+    report = (
+        None
+        if calculated
+        else await send_sold_report(captured["lead_id"], message=message)
+    )
+    if report is not None:
+        await send_new_lead_notice(
+            captured["lead_id"],
+            captured.get("message_id"),
+            origin="report",
+            report=report,
+        )
+        return
+    await send_new_lead_notice(captured["lead_id"], captured.get("message_id"))
+    # And the visitor gets their own numbers back, when they left any. Inside
+    # the same `"ok"` branch on purpose: a duplicate submission must not
+    # email them twice, and the status above is already the only place that
+    # knows. Sends nothing at all until `POSTAL_ADDRESS` is configured — it
+    # says so in the log rather than failing.
+    if calculated:
+        await send_calculator_breakdown(captured["lead_id"])
+    # And Clara answers, when the breakdown did not. Measured on
+    # 2026-09-19: a real submission produced a lead, a notice to the agency
+    # and a Telegram to the operator, and the person who had just been
+    # promised a call back got nothing — the breakdown is the only
+    # lead-facing mail on this route and it needs a snapshot they never
+    # made. Same position as the two above, after the commit and inside
+    # `"ok"`, so a duplicate submit stays silent; never raises, so a reply
+    # that fails costs the reply and not the capture.
+    else:
+        await answer_the_form(captured["lead_id"], message=message)
+
+
 @router.post("/leads", status_code=202)
 async def capture(
-    body: PublicLeadIn, request: Request, db: AsyncSession = Depends(get_db)
+    body: PublicLeadIn,
+    request: Request,
+    background: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
 ) -> dict[str, bool]:
     ip, ip_is_from_a_proxy_header = _client_ip_parts(request)
 
@@ -671,43 +716,12 @@ async def capture(
     # never the capture. Duplicates are already filtered — a double-submit
     # returns status "duplicate" above and must not email the agency twice.
     if captured.get("status") == "ok":
-        # An owner who left the address of their home gets the recorded sales
-        # around it. The agency is not interrupted yet: it hears about them when
-        # they answer. None means this form is not that case.
-        # Decided by what THIS form carried: a snapshot from an earlier visit once
-        # answered an owner's request for sales with old rent-vs-buy numbers.
-        calculated = bool(captured.get("calculated"))
-        report = (
-            None
-            if calculated
-            else await send_sold_report(captured["lead_id"], message=body.message)
-        )
-        if report is not None:
-            await send_new_lead_notice(
-                captured["lead_id"],
-                captured.get("message_id"),
-                origin="report",
-                report=report,
-            )
-            return {"ok": True}
-        await send_new_lead_notice(captured["lead_id"], captured.get("message_id"))
-        # And the visitor gets their own numbers back, when they left any. Inside
-        # the same `"ok"` branch on purpose: a duplicate submission must not
-        # email them twice, and the status above is already the only place that
-        # knows. Sends nothing at all until `POSTAL_ADDRESS` is configured — it
-        # says so in the log rather than failing.
-        if calculated:
-            await send_calculator_breakdown(captured["lead_id"])
-        # And Clara answers, when the breakdown did not. Measured on
-        # 2026-09-19: a real submission produced a lead, a notice to the agency
-        # and a Telegram to the operator, and the person who had just been
-        # promised a call back got nothing — the breakdown is the only
-        # lead-facing mail on this route and it needs a snapshot they never
-        # made. Same position as the two above, after the commit and inside
-        # `"ok"`, so a duplicate submit stays silent; never raises, so a reply
-        # that fails costs the reply and not the capture.
+        # The sales report reads a public registry that can take most of a
+        # minute. The person at the form must not wait for that.
+        if address_in(body.message) and not captured.get("calculated"):
+            background.add_task(_after_capture, captured, body.message, org_id)
         else:
-            await answer_the_form(captured["lead_id"], message=body.message)
+            await _after_capture(captured, body.message, org_id)
 
     # Deliberately says nothing about whether the lead was new, merged or
     # duplicate: that is a membership oracle for anyone who wants to test
