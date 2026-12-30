@@ -213,6 +213,31 @@ async def test_a_silent_registry_still_gets_them_an_answer_without_figures() -> 
     assert "registry_down" in mail.to(OWNER)[0]["body_text"]
 
 
+async def test_the_person_at_the_form_does_not_wait_for_the_registry() -> None:
+    order: list[str] = []
+
+    async def slow(*_a, **_k):
+        order.append("registry")
+        return READY
+
+    async def spy(scope, receive, send):
+        async def note(message):
+            if message["type"] == "http.response.body" and not message.get("more_body"):
+                order.append("answered")
+            await send(message)
+        await app(scope, receive, note)
+
+    mail, who = Mail(), "g@soldreport.test"
+    with _patched(mail, build=slow):
+        async with AsyncClient(transport=ASGITransport(app=spy), base_url="http://t") as c:
+            r = await c.post("/api/v1/public/leads", json={
+                "email": who, "message": HOME_MSG, "consent": True,
+                "consent_text": "I agree to be contacted."})
+    assert r.status_code == 202, r.text
+    assert order == ["answered", "registry"]
+    assert len(mail.to(who)) == 1
+
+
 async def test_a_failed_email_is_told_as_failed() -> None:
     who = "e@soldreport.test"
     mail = Mail(fail_to=who)

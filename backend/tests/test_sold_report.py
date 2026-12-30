@@ -59,6 +59,7 @@ async def build(address: str, reg: Registry):
 @pytest.mark.parametrize("text,want", [
     (MSG + "1951 S Lowell Blvd", "1951 S Lowell Blvd"),
     ("Quiero vender. La casa: 1951 S Lowell Blvd, Denver", "1951 S Lowell Blvd, Denver"),
+    (MSG + "1951 S Lowell Blvd, Denver.", "1951 S Lowell Blvd, Denver"),
     (MSG + "Wash Park", None),
     ("I'm looking to buy. What I'm looking for: 3 beds under 600k", None),
     ("I'd like to know what my property is worth.", None),

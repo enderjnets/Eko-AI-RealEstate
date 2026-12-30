@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.147.2] — 2026-12-30
+
+- Sales report: the lookup in Denver's registry may take up to 60 seconds (was 12). The first question about a neighbourhood often takes 15-18, and the owner then got the email without figures although the sales were there. The report is now prepared after the form has answered, so nobody waits for it on the page.
+- The report email no longer writes a double period after the address.
+
 ## [0.147.1] — 2026-12-28
 
 - Lead emails: the answer to a form now depends on what that form carried, not on a calculation saved in an earlier visit. An owner who had once used the calculator asked for recent sales and got the old rent-vs-buy numbers again; Clara also stayed silent on every later form from such a person.
